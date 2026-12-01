@@ -334,7 +334,9 @@
   .win.fx video, .ed-box.fx video { opacity: 0; }
   .ed-tools.modes { flex-wrap: wrap; justify-content: center; max-width: 92vw; }
   /* ---- universal adjustments ---- */
-  .win video, .win .fxc { filter: var(--uf, none); }
+  .win video, .win .fxc, .win .crtc { filter: var(--uf, none); }
+  .crtc { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+  .win.crtgl video, .win.crtgl .fxc { opacity: 0; filter: none; }
   .win { mix-blend-mode: var(--ub, normal); border-radius: var(--ur, 0); }
   .ed.uni { align-items: stretch; }
   .ed.uni .ed-foot { justify-content: center; }
@@ -2186,7 +2188,7 @@ function resetAll() {
 /* ================= self-update ================= */
 // Bump BUILD whenever the page changes. On launch / when the app comes back to the
 // foreground it checks the live copy (skipping every cache) and reloads if it's newer.
-const BUILD = '2026-12-01-182619';
+const BUILD = '2026-12-01-183244';
 async function checkForUpdate() {
   try {
     if (!/^https?:/.test(location.protocol)) return;
@@ -3225,7 +3227,7 @@ function openUniversal() {
     .map(([lab, k, a, b]) => { const s = slider(k, a, b, k === 'hue' ? '°' : '%'); row(lab, s); return s; });
   if (typeof u.crt === 'string') u.crt = ({ soft: 40, strong: 80 }[u.crt] || 0);
   const crtS = slider('crt', 0, 100, '%'); row('crt tv', crtS, 'scanlines, phosphor grid & tube colour · 0 = off');
-  const curveS = slider('crtCurve', 0, 100, '%'); row('tube curve', curveS, 'the fisheye shape: rounder corners, deeper edges · taps stay exact');
+  const curveS = slider('crtCurve', 0, 100, '%'); row('tube curve', curveS, 'bends the videos themselves like tube glass, plus rounder screen corners · taps stay exact');
   sls.push(crtS, curveS);
   row('blend', chips('blend', ['normal', 'screen', 'lighten', 'difference', 'exclusion'].map(b => [b, b])), 'how overlapping videos mix');
   const rs = document.createElement('div'); rs.className = 'uni-reset'; rs.textContent = 'reset all';
@@ -3478,7 +3480,12 @@ function measure() {
   if (fw) uniRows.push({ name: 'filter · ' + (u.look === 'none' ? 'adjustments' : u.look), note: `redrawn on all ${rows.length} open`, cost: fw * screenAll / 2e6 });
   if (u.blend !== 'normal') uniRows.push({ name: 'blend · ' + u.blend, note: 'every overlap is mixed each frame', cost: screenAll / 2.5e6 });
   const crtK = typeof u.crt === 'string' ? ({ soft: 40, strong: 80 }[u.crt] || 0) : u.crt;
-  if (crtK > 0) uniRows.push({ name: 'crt tv · ' + crtK + '%', note: 'one full-screen overlay + tube colour on each video', cost: .3 + crtK / 200 + rows.length * .05 });
+  if (crtK > 0) {
+    const bent = crtBend() > 0;
+    uniRows.push({ name: 'crt tv · ' + crtK + '%' + (bent ? ' · bent ' + (u.crtCurve ?? 50) + '%' : ''),
+      note: bent ? `overlay + every video re-drawn through the curve each frame (${rows.length} open)` : 'one full-screen overlay + tube colour on each video',
+      cost: .3 + crtK / 200 + rows.length * (bent ? .35 : .05) });
+  }
   if (u.corners) uniRows.push({ name: 'corners', note: 'clipping, very light', cost: rows.length * .02 });
   if (u.ratio) uniRows.push({ name: 'same crop', note: 'no cost: just framing', cost: 0 });
   if (u.mode !== 'off') uniRows.push({ name: 'same mode · ' + u.mode, note: 'counted per video below', cost: 0 });
@@ -3592,6 +3599,98 @@ function openPerf() {
     edOpen = false; ed.classList.remove('on');
     setTimeout(() => ed.remove(), 240);
   });
+}
+
+
+/* ================= CRT curvature on the media itself (one shared WebGL context bends every window) ================= */
+const crtGL = (() => {
+  let gl = null, cv = null, prog = null, tex = null, uK = null, uCrop = null, ok = null;
+  const VS = 'attribute vec2 p; varying vec2 v; void main(){ v = p * .5 + .5; gl_Position = vec4(p, 0., 1.); }';
+  // classic CRT bend: points are pushed outward the further they are from the centre, so the picture bulges
+  // toward you and its corners round off into black
+  const FS = `precision mediump float; varying vec2 v; uniform sampler2D t; uniform float k; uniform vec4 crop;
+    void main(){
+      vec2 q = v * 2. - 1.;
+      vec2 off = abs(q.yx);
+      q = q + q * off * off * k;
+      vec2 uv = q * .5 + .5;
+      float edge = .004 + k * .02;
+      float m = smoothstep(0., edge, uv.x) * smoothstep(0., edge, uv.y) * smoothstep(0., edge, 1. - uv.x) * smoothstep(0., edge, 1. - uv.y);
+      vec2 s = crop.xy + vec2(uv.x, 1. - uv.y) * crop.zw;
+      gl_FragColor = vec4(texture2D(t, s).rgb * m, 1.);
+    }`;
+  function init() {
+    if (ok !== null) return ok;
+    try {
+      cv = document.createElement('canvas');
+      gl = cv.getContext('webgl', { antialias: false, premultipliedAlpha: false, preserveDrawingBuffer: true });
+      if (!gl) return ok = false;
+      const sh = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); return s; };
+      prog = gl.createProgram();
+      gl.attachShader(prog, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, FS));
+      gl.linkProgram(prog);
+      if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) return ok = false;
+      gl.useProgram(prog);
+      const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+      const loc = gl.getAttribLocation(prog, 'p'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+      tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      uK = gl.getUniformLocation(prog, 'k'); uCrop = gl.getUniformLocation(prog, 'crop');
+      cv.addEventListener('webglcontextlost', e => { e.preventDefault(); ok = null; });
+      return ok = true;
+    } catch (err) { return ok = false; }
+  }
+  return {
+    render(src, crop, W, H, k, out) {
+      if (!init()) return false;
+      if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; }
+      gl.viewport(0, 0, W, H);
+      try { gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src); } catch (err) { return false; }
+      gl.uniform1f(uK, k);
+      gl.uniform4f(uCrop, crop.x, crop.y, crop.w, crop.h);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      out.drawImage(cv, 0, 0);
+      return true;
+    }
+  };
+})();
+
+function crtBend() {
+  const u = uni();
+  const kCrt = typeof u.crt === 'string' ? ({ soft: 40, strong: 80 }[u.crt] || 0) : u.crt;
+  return kCrt > 0 ? (u.crtCurve ?? 50) / 100 * .22 : 0;
+}
+(function crtTick() {
+  try { crtFrame(); } catch (err) {}
+  requestAnimationFrame(crtTick);
+})();
+function crtFrame() {
+  const k = crtBend();
+  const dpr = Math.min(devicePixelRatio || 1, 1.5);
+  for (const o of wins) {
+    if (o.closed) continue;
+    if (!k) { if (o.crtc) { o.crtc.remove(); o.crtc = null; o.el.classList.remove('crtgl'); } continue; }
+    if (o.left > innerWidth || o.top > innerHeight || o.left + o.w < 0 || o.top + o.h < 0) continue;
+    const src = o.fx ? o.fx.cv : o.v;
+    if (src === o.v ? o.v.readyState < 2 || !o.v.videoWidth : !src.width) continue;
+    if (!o.crtc) {
+      o.crtc = document.createElement('canvas'); o.crtc.className = 'crtc';
+      (o.fx ? o.fx.cv : o.v).after(o.crtc);
+      o.crtx = o.crtc.getContext('2d');
+    }
+    const W = Math.max(2, Math.round(o.el.clientWidth * dpr)), H = Math.max(2, Math.round(o.el.clientHeight * dpr));
+    let resized = false;
+    if (o.crtc.width !== W || o.crtc.height !== H) { o.crtc.width = W; o.crtc.height = H; resized = true; }
+    // only redraw when there's a new frame (effects canvases change every frame)
+    const stamp = src === o.v ? o.v.currentTime : -1;
+    if (!resized && stamp >= 0 && stamp === o.crtT && o.crtK === k) continue;
+    o.crtT = stamp; o.crtK = k;
+    const c = src === o.v ? (o.ec || { x: 0, y: 0, w: 1, h: 1 }) : { x: 0, y: 0, w: 1, h: 1 };
+    if (crtGL.render(src, c, W, H, k, o.crtx)) o.el.classList.add('crtgl');
+    else { o.crtc.remove(); o.crtc = null; o.el.classList.remove('crtgl'); }
+  }
 }
 
 const fmtT = t => { t = Math.max(0, t); const m = Math.floor(t / 60), s = t - m * 60; return m + ':' + (s < 10 ? '0' : '') + s.toFixed(1); };
