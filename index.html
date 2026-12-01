@@ -464,27 +464,39 @@
   html.crt #crt { display: block; }
   #crt > i { position: absolute; inset: 0; pointer-events: none; }
   /* scanlines */
-  #crt .scan { background: repeating-linear-gradient(to bottom, rgba(0,0,0,var(--crt-scan, .22)) 0 1px, transparent 1px 3px); }
+  #crt .scan { background: repeating-linear-gradient(to bottom, rgba(0,0,0,var(--crt-scan, .32)) 0 1px, transparent 1px 3px); }
   /* phosphor grille: faint r/g/b columns */
-  #crt .grille { opacity: var(--crt-grille, .5);
+  #crt .grille { opacity: var(--crt-grille, .75);
                  background: repeating-linear-gradient(to right, transparent 0 2px, rgba(0,0,0,.5) 2px 3px); }   /* darkening only: black stays black */
   /* curved tube: dark rounded corners + edge falloff, like the glass bulging toward you */
-  #crt .tube { border-radius: 3.2% / 4.6%;
-               box-shadow: 0 0 0 60px #000, inset 0 0 var(--crt-edge, 70px) calc(var(--crt-edge, 70px) / 6) rgba(0,0,0,.85); }
-  #crt .vig { background: radial-gradient(ellipse 75% 70% at 50% 50%, transparent 55%, rgba(0,0,0,var(--crt-vig, .45)) 100%); }
+  #crt .tube { border-radius: var(--crt-r, 7% / 10%);
+               box-shadow: 0 0 0 80px #000, inset 0 0 var(--crt-edge, 110px) calc(var(--crt-edge, 110px) / 5) rgba(0,0,0,.88);
+               transition: box-shadow .3s ease; }
+  /* the glass edge: a hairline catching light just inside the tube, brighter along the top */
+  #crt .tube::after { content: ""; position: absolute; inset: 0; border-radius: inherit;
+                      box-shadow: inset 0 0 0 1px rgba(255,255,255,.07), inset 0 3px 2px -1px rgba(255,255,255,.08); }
+  /* curvature shading: centre stays bright, the four corners fall off hardest, like glass bowing toward you */
+  #crt .vig { background:
+      radial-gradient(ellipse 72% 66% at 50% 50%, transparent 50%, rgba(0,0,0,var(--crt-vig, .6)) 100%),
+      radial-gradient(circle at 0 0, rgba(0,0,0,var(--crt-corner, .45)), transparent 28%), radial-gradient(circle at 100% 0, rgba(0,0,0,var(--crt-corner, .45)), transparent 28%),
+      radial-gradient(circle at 0 100%, rgba(0,0,0,var(--crt-corner, .45)), transparent 28%), radial-gradient(circle at 100% 100%, rgba(0,0,0,var(--crt-corner, .45)), transparent 28%); }
   /* glass: a soft glint high on the tube */
-  #crt .glass { background: radial-gradient(ellipse 60% 30% at 38% 8%, rgba(255,255,255,.07), transparent 70%),
-                            radial-gradient(ellipse 120% 90% at 50% 50%, transparent 70%, rgba(255,255,255,.025) 92%, transparent 100%); }
+  #crt .glass { background: radial-gradient(ellipse 55% 22% at 40% 6%, rgba(255,255,255,.09), transparent 70%),
+                            radial-gradient(ellipse 140% 30% at 50% -6%, rgba(255,255,255,.05), transparent 60%),
+                            radial-gradient(ellipse 110% 100% at 50% 50%, transparent 72%, rgba(255,255,255,.03) 90%, transparent 100%); }
   /* the slow refresh band rolling down */
   #crt .roll { height: 18%; inset: auto 0 auto 0; top: -20%;
                background: linear-gradient(to bottom, transparent, rgba(255,255,255,var(--crt-roll, .025)), transparent);
                animation: crtroll 7s linear infinite; }
   @keyframes crtroll { to { transform: translateY(680%); } }
   /* colour fringe on text, like misconverged guns */
-  html.crt .t .txt, html.crt .ed, html.crt .ri svg .tx { text-shadow: .6px 0 rgba(255,40,80,.45), -.6px 0 rgba(40,200,255,.45); }
+  html.crt .t .txt, html.crt .ed, html.crt .ri svg .tx { text-shadow: var(--crt-fringe, .6px) 0 rgba(255,40,80,.45), calc(var(--crt-fringe, .6px) * -1) 0 rgba(40,200,255,.45); }
   /* softer while a panel or menu is open, so settings stay easy to read */
+  /* settings never get clipped: with a panel or menu up the tube corners open fully and everything eases off */
   html.crt.calm #crt { opacity: .45; }
-  html.crt-strong { --crt-scan: .34; --crt-grille: .85; --crt-edge: 110px; --crt-vig: .6; --crt-roll: .045; }
+  html.crt.calm #crt .tube { box-shadow: none; }
+  html.crt.calm #crt .tube::after, html.crt.calm #crt .vig { opacity: 0; }
+
 </style>
 </head>
 <body>
@@ -683,11 +695,13 @@ const capWidth = aspect => {
 
 // a video is never allowed past the edges of the app: shrink it to fit, then keep it inside
 function fitIn(o) {
-  const W = innerWidth, H = innerHeight;
+  // with the CRT tube on, keep a margin so nothing (like a video's ×) hides in the dark corners
+  const M = window.crtMargin || 0;
+  const W = innerWidth - M * 2, H = innerHeight - M * 2;
   if (o.w > W) { o.w = W; o.h = o.w / o.aspect; }
   if (o.h > H) { o.h = H; o.w = o.h * o.aspect; }
-  o.left = Math.min(Math.max(o.left, 0), Math.max(0, W - o.w));
-  o.top = Math.min(Math.max(o.top, 0), Math.max(0, H - o.h));
+  o.left = Math.min(Math.max(o.left, M), Math.max(M, M + W - o.w));
+  o.top = Math.min(Math.max(o.top, M), Math.max(M, M + H - o.h));
 }
 function apply(o, animate) {
   fitIn(o);
@@ -2172,7 +2186,7 @@ function resetAll() {
 /* ================= self-update ================= */
 // Bump BUILD whenever the page changes. On launch / when the app comes back to the
 // foreground it checks the live copy (skipping every cache) and reloads if it's newer.
-const BUILD = '2026-12-01-182014';
+const BUILD = '2026-12-01-182619';
 async function checkForUpdate() {
   try {
     if (!/^https?:/.test(location.protocol)) return;
@@ -2938,7 +2952,7 @@ function openPlayback(it) {
 
 
 /* ================= universal adjustments (per database, layered over each video's own edits) ================= */
-const UNI_DEF = { autoEnd: false, autoStart: false, cutStart: 0, cutEnd: 0, maxLen: 0, ratio: 0, mode: 'off', crt: 'off',
+const UNI_DEF = { autoEnd: false, autoStart: false, cutStart: 0, cutEnd: 0, maxLen: 0, ratio: 0, mode: 'off', crt: 0, crtCurve: 50,
                   look: 'none', bri: 100, con: 100, sat: 100, hue: 0, blend: 'normal', corners: 0 };
 const LOOKS = {
   none: '', mono: 'grayscale(1)', noir: 'grayscale(1) contrast(1.45) brightness(.9)',
@@ -2962,9 +2976,26 @@ function applyLook(u = uni()) {
   // CRT: a tube overlay on top of everything, plus a little tube contrast/colour on the videos
   let crt = document.getElementById('crt');
   if (!crt) { crt = document.createElement('div'); crt.id = 'crt'; crt.innerHTML = '<i class="scan"></i><i class="grille"></i><i class="vig"></i><i class="roll"></i><i class="glass"></i><i class="tube"></i>'; document.body.append(crt); }
-  h.classList.toggle('crt', u.crt !== 'off');
-  h.classList.toggle('crt-strong', u.crt === 'strong');
-  const tubeLook = u.crt === 'off' ? '' : u.crt === 'strong' ? ' contrast(1.14) saturate(1.3) brightness(1.06)' : ' contrast(1.07) saturate(1.15) brightness(1.03)';
+  // older saves used words; sliders now: crt 0-100 (0 = off), tube curve 0-100
+  const k = Math.max(0, Math.min(1, (typeof u.crt === 'string' ? ({ soft: 40, strong: 80 }[u.crt] || 0) : u.crt) / 100));
+  const c = Math.max(0, Math.min(1, (u.crtCurve ?? 50) / 100));
+  const before = h.classList.contains('crt') + ':' + (window.crtMargin || 0);
+  h.classList.toggle('crt', k > 0);
+  if (k > 0) {
+    r.setProperty('--crt-scan', (.12 + .38 * k).toFixed(3));
+    r.setProperty('--crt-grille', (.25 + .75 * k).toFixed(3));
+    r.setProperty('--crt-roll', (.015 + .04 * k).toFixed(3));
+    r.setProperty('--crt-fringe', (.25 + .8 * k).toFixed(2) + 'px');
+    // the fisheye feel: rounder tube, deeper edge falloff, darker corners
+    r.setProperty('--crt-r', `${(2 + 11 * c).toFixed(1)}% / ${(3 + 14 * c).toFixed(1)}%`);
+    r.setProperty('--crt-edge', Math.round(40 + 160 * c) + 'px');
+    r.setProperty('--crt-vig', (.25 + .6 * c).toFixed(3));
+    r.setProperty('--crt-corner', (.15 + .5 * c).toFixed(3));
+  }
+  // windows keep clear of the dark tube corners, more so the rounder the tube
+  window.crtMargin = k > 0 ? Math.round(12 + 44 * c) : 0;
+  if (before !== h.classList.contains('crt') + ':' + window.crtMargin && typeof wins !== 'undefined') for (const o of wins) if (!o.closed) apply(o, true);
+  const tubeLook = k > 0 ? ` contrast(${(1 + .18 * k).toFixed(3)}) saturate(${(1 + .35 * k).toFixed(3)}) brightness(${(1 + .06 * k).toFixed(3)})` : '';
   const base = lookFilter(u);
   r.setProperty('--uf', ((base === 'none' ? '' : base) + tubeLook).trim() || 'none');
   r.setProperty('--ub', u.blend);
@@ -3192,7 +3223,10 @@ function openUniversal() {
   row('filter', lookC);
   const sls = [['brightness', 'bri', 40, 160], ['contrast', 'con', 40, 180], ['saturation', 'sat', 0, 220], ['hue', 'hue', -180, 180]]
     .map(([lab, k, a, b]) => { const s = slider(k, a, b, k === 'hue' ? '°' : '%'); row(lab, s); return s; });
-  row('crt tv', chips('crt', [['off', 'off'], ['soft', 'soft'], ['strong', 'strong']]), 'scanlines & curved glass over everything · taps stay exact');
+  if (typeof u.crt === 'string') u.crt = ({ soft: 40, strong: 80 }[u.crt] || 0);
+  const crtS = slider('crt', 0, 100, '%'); row('crt tv', crtS, 'scanlines, phosphor grid & tube colour · 0 = off');
+  const curveS = slider('crtCurve', 0, 100, '%'); row('tube curve', curveS, 'the fisheye shape: rounder corners, deeper edges · taps stay exact');
+  sls.push(crtS, curveS);
   row('blend', chips('blend', ['normal', 'screen', 'lighten', 'difference', 'exclusion'].map(b => [b, b])), 'how overlapping videos mix');
   const rs = document.createElement('div'); rs.className = 'uni-reset'; rs.textContent = 'reset all';
   rs.addEventListener('click', () => {
@@ -3443,7 +3477,8 @@ function measure() {
   const fw = (FILTER_WEIGHT[u.look] || 0) + (u.bri !== 100) * .3 + (u.con !== 100) * .3 + (u.sat !== 100) * .3 + (u.hue ? .3 : 0);
   if (fw) uniRows.push({ name: 'filter · ' + (u.look === 'none' ? 'adjustments' : u.look), note: `redrawn on all ${rows.length} open`, cost: fw * screenAll / 2e6 });
   if (u.blend !== 'normal') uniRows.push({ name: 'blend · ' + u.blend, note: 'every overlap is mixed each frame', cost: screenAll / 2.5e6 });
-  if (u.crt !== 'off') uniRows.push({ name: 'crt tv · ' + u.crt, note: 'one full-screen overlay + tube colour on each video', cost: .3 + (u.crt === 'strong' ? .3 : 0) + rows.length * .05 });
+  const crtK = typeof u.crt === 'string' ? ({ soft: 40, strong: 80 }[u.crt] || 0) : u.crt;
+  if (crtK > 0) uniRows.push({ name: 'crt tv · ' + crtK + '%', note: 'one full-screen overlay + tube colour on each video', cost: .3 + crtK / 200 + rows.length * .05 });
   if (u.corners) uniRows.push({ name: 'corners', note: 'clipping, very light', cost: rows.length * .02 });
   if (u.ratio) uniRows.push({ name: 'same crop', note: 'no cost: just framing', cost: 0 });
   if (u.mode !== 'off') uniRows.push({ name: 'same mode · ' + u.mode, note: 'counted per video below', cost: 0 });
