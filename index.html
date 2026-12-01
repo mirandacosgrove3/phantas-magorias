@@ -2190,7 +2190,7 @@ function resetAll() {
 /* ================= self-update ================= */
 // Bump BUILD whenever the page changes. On launch / when the app comes back to the
 // foreground it checks the live copy (skipping every cache) and reloads if it's newer.
-const BUILD = '2026-12-01-190830';
+const BUILD = '2026-12-01-192145';
 async function checkForUpdate() {
   try {
     if (!/^https?:/.test(location.protocol)) return;
@@ -3682,92 +3682,95 @@ function tvInit() {
         gl_FragColor = c; }`);
     // bends the finished screen once, like tube glass
     tv.bend = prog('attribute vec2 p; varying vec2 v; void main(){ v = p; gl_Position = vec4(p * 2. - 1., 0., 1.); }',
-      `precision mediump float; varying vec2 v; uniform sampler2D t; uniform float k;
+      `precision mediump float; varying vec2 v; uniform sampler2D tT; uniform sampler2D tV; uniform float k;
       void main(){ vec2 q = v * 2. - 1.; vec2 o = abs(q.yx); q = q + q * o * o * k; vec2 uv = q * .5 + .5;
         float e = .003 + k * .03;
         float m = smoothstep(0., e, uv.x) * smoothstep(0., e, uv.y) * smoothstep(0., e, 1. - uv.x) * smoothstep(0., e, 1. - uv.y);
-        gl_FragColor = vec4(texture2D(t, uv).rgb * m, 1.); }`);
+        vec4 vc = texture2D(tV, uv);
+        gl_FragColor = vec4(mix(texture2D(tT, uv).rgb, vc.rgb, vc.a) * m, 1.); }`);
     if (!tv.blit || !tv.bend) return tv.ok = false;
     const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf);
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), gl.STATIC_DRAW);
     for (const p of [tv.blit, tv.bend]) { const l = gl.getAttribLocation(p, 'p'); gl.enableVertexAttribArray(l); gl.vertexAttribPointer(l, 2, gl.FLOAT, false, 0, 0); }
     tv.U = {}; for (const n of ['rect', 'res', 'uvr', 't', 'useTex', 'tint', 'cm', 'co', 'size', 'rad']) tv.U[n] = gl.getUniformLocation(tv.blit, n);
     tv.Uk = gl.getUniformLocation(tv.bend, 'k');
+    tv.UbT = gl.getUniformLocation(tv.bend, 'tT'); tv.UbV = gl.getUniformLocation(tv.bend, 'tV');
+    tv.T = {}; tv.V = {};
     tv.minmax = gl.getExtension('EXT_blend_minmax');
     tv.newTex = () => { const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
       for (const [a, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, a, v);
       return t; };
     tv.fboTex = tv.newTex(); tv.fbo = gl.createFramebuffer();
     tv.scratch = tv.newTex();
-    tv.listTex = tv.newTex(); tv.listCv = document.createElement('canvas'); tv.listX = tv.listCv.getContext('2d');
+
     // the × and resize corner, drawn once
     const glyph = draw => { const c = document.createElement('canvas'); c.width = c.height = 40; const x = c.getContext('2d'); x.strokeStyle = 'rgba(255,255,255,.8)'; x.lineWidth = 1; draw(x); const t = tv.newTex(); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, c); return t; };
     tv.xTex = glyph(x => { x.beginPath(); x.moveTo(15, 15); x.lineTo(25, 25); x.moveTo(25, 15); x.lineTo(15, 25); x.stroke(); });
     tv.rsTex = glyph(x => { x.beginPath(); x.moveTo(33.5, 21); x.lineTo(33.5, 33.5); x.lineTo(21, 33.5); x.stroke(); });
-    cv.addEventListener('webglcontextlost', e => { e.preventDefault(); tv.ok = null; cv.remove(); for (const o of wins) { o.tvTex = null; o.tvFbo = null; o.tvW = o.tvH = 0; o.tvStamp = null; } });
+    cv.addEventListener('webglcontextlost', e => { e.preventDefault(); tv.ok = null; cv.remove(); for (const o of wins) { o.tvTex = null; o.tvFbo = null; o.tvW = o.tvH = 0; o.tvStamp = null; } for (const it of items) { it.tvTex = null; it.tvKey = null; } tv.audTex = null; });
     return tv.ok = true;
   } catch (err) { return tv.ok = false; }
 }
 
-// titles layer: only redrawn when something changed, and at most ~12 times a second
-let tvListSig = '', tvListAt = 0;
-function tvListLayer(now, W, H, sc = 1) {
-  const rows = items.filter(it => it.row && it.row.isConnected);
-  const sig = scrollY + '|' + W + 'x' + H + '@' + sc.toFixed(3) + '|' + rows.map(it => it.row.className + (it.txt ? it.txt.textContent.length : 0)).join(',') + '|' + document.querySelectorAll('.aud').length;
-  const auds = document.querySelectorAll('.aud canvas');
-  if (sig === tvListSig && (!auds.length || now - tvListAt < 250) && now - tvListAt < 1000) return false;
-  if (now - tvListAt < 80) return false;
-  tvListSig = sig; tvListAt = now;
-  const c = tv.listCv, x = tv.listX;
-  const cw = Math.max(16, Math.round(W * sc)), chh = Math.max(16, Math.round(H * sc));
-  if (c.width !== cw || c.height !== chh) { c.width = cw; c.height = chh; }
-  x.setTransform(1, 0, 0, 1, 0, 0); x.clearRect(0, 0, cw, chh);
-  x.setTransform(sc, 0, 0, sc, 0, 0);
-  const first = rows[0] && rows[0].txt ? getComputedStyle(rows[0].txt) : null;
-  const font = first ? `${first.fontWeight} ${first.fontSize} ${first.fontFamily}` : '300 14px Helvetica';
+// titles: each row is its own small image, remade only when its text/colour/line changes. Scrolling just moves them.
+function tvRowQuad(gl, it, W, H, ts) {
+  const row = it.row;
+  const r = row.getBoundingClientRect();
+  if (r.bottom < -10 || r.top > H + 10 || r.right < 0 || r.left > W || !r.width) return null;
+  const cl = row.classList;
+  const col = cl.contains('canceled') ? '#ff3b4a' : cl.contains('saved') ? '#2ee6d2' : (cl.contains('active') || cl.contains('held') || cl.contains('editing')) ? '#ff6fb5' : '#fff';
+  const text = it.txt ? it.txt.textContent : '';
+  const ln = cl.contains('collapsed') ? row.querySelector('.ln') : null;
+  const lr = ln ? ln.getBoundingClientRect() : null;
+  const lc = ln ? (ln.style.getPropertyValue('--c') || '#fff') : '';
   const fringe = window.crtFringeNow || 0;
-  x.font = font; x.textBaseline = 'middle';
-  for (const it of rows) {
-    const r = it.row.getBoundingClientRect();
-    if (r.bottom < 0 || r.top > H) continue;
-    const cl = it.row.classList;
-    const col = cl.contains('canceled') ? '#ff3b4a' : cl.contains('saved') ? '#2ee6d2' : (cl.contains('active') || cl.contains('held') || cl.contains('editing')) ? '#ff6fb5' : '#fff';
-    const text = it.txt ? it.txt.textContent : '';
+  const key = text + '|' + col + '|' + (lr ? lc + Math.round(lr.width) : '') + '|' + Math.round(r.width) + '|' + fringe.toFixed(2) + '|' + ts;
+  const P = 10;
+  if (it.tvKey !== key || !it.tvTex) {
+    if (!it.tvCv) { it.tvCv = document.createElement('canvas'); it.tvCx = it.tvCv.getContext('2d'); }
+    const cw = Math.ceil((r.width + P * 2) * ts), chh = Math.ceil((r.height + P * 2) * ts);
+    if (it.tvCv.width !== cw || it.tvCv.height !== chh) { it.tvCv.width = cw; it.tvCv.height = chh; }
+    const x = it.tvCx;
+    x.setTransform(1, 0, 0, 1, 0, 0); x.clearRect(0, 0, cw, chh); x.setTransform(ts, 0, 0, ts, 0, 0);
+    if (!tv.font && it.txt) { const cs = getComputedStyle(it.txt); tv.font = `${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`; }
+    x.font = tv.font || '300 14px Helvetica'; x.textBaseline = 'middle';
     if (text) {
-      const tr = it.txt.getBoundingClientRect(), y = tr.top + tr.height / 2;
-      if (fringe) { x.globalAlpha = .45; x.fillStyle = 'rgb(255,40,80)'; x.fillText(text, tr.left + fringe, y); x.fillStyle = 'rgb(40,200,255)'; x.fillText(text, tr.left - fringe, y); }
-      x.globalAlpha = 1; x.fillStyle = col; x.fillText(text, tr.left, y);
+      const tr = it.txt.getBoundingClientRect(), tx = tr.left - r.left + P, ty = tr.top - r.top + tr.height / 2 + P;
+      if (fringe) { x.globalAlpha = .45; x.fillStyle = 'rgb(255,40,80)'; x.fillText(text, tx + fringe, ty); x.fillStyle = 'rgb(40,200,255)'; x.fillText(text, tx - fringe, ty); }
+      x.globalAlpha = 1; x.fillStyle = col; x.fillText(text, tx, ty);
     }
-    const ln = it.row.querySelector('.ln');
-    if (ln && cl.contains('collapsed')) {
-      const lr = ln.getBoundingClientRect();
-      if (lr.width > .5) { const cc = ln.style.getPropertyValue('--c') || '#fff'; x.shadowColor = cc; x.shadowBlur = 6; x.fillStyle = cc; x.fillRect(lr.left, lr.top, lr.width, 1.5); x.shadowBlur = 0; }
-    }
+    if (lr && lr.width > .5) { x.shadowColor = lc; x.shadowBlur = 6; x.fillStyle = lc; x.fillRect(lr.left - r.left + P, lr.top - r.top + P, lr.width, 1.5); x.shadowBlur = 0; }
+    if (!it.tvTex) it.tvTex = tv.newTex();
+    gl.bindTexture(gl.TEXTURE_2D, it.tvTex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, it.tvCv);
+    it.tvKey = key;
   }
-  for (const a of auds) { const r = a.getBoundingClientRect(); if (r.width) try { x.drawImage(a, r.left, r.top, r.width, r.height); } catch (err) {} }
-  return true;
+  return [r.left - P, r.top - P, r.width + P * 2, r.height + P * 2, it.tvTex];
+}
+
+function tvTarget(gl, which, w, h) {
+  const t = tv[which];
+  if (!t.tex) { t.tex = tv.newTex(); t.fbo = gl.createFramebuffer(); }
+  if (t.w !== w || t.h !== h) {
+    gl.bindTexture(gl.TEXTURE_2D, t.tex); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, t.fbo); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t.tex, 0);
+    t.w = w; t.h = h;
+  }
+  return t;
 }
 
 function tvFrame(now) {
   const gl = tv.gl, U = tv.U;
-  const W = innerWidth, H = innerHeight;           // layout units
-  // the tube's own resolution: everything is drawn at this many lines and softly scaled up
+  const W = innerWidth, H = innerHeight;
+  const ts = Math.min(devicePixelRatio || 1, 2);       // text stays at full sharpness
   const u0 = uni(), lines = u0.crtRes === 'full' || !u0.crtRes ? H : Math.min(H, +u0.crtRes);
-  const sc = tv.sc = lines / H, LW = Math.max(16, Math.round(W * sc)), LH = Math.max(16, Math.round(H * sc));
-  if (tv.cv.width !== LW || tv.cv.height !== LH) {
-    tv.cv.width = LW; tv.cv.height = LH;
-    gl.bindTexture(gl.TEXTURE_2D, tv.fboTex); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, LW, LH, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, tv.fbo); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tv.fboTex, 0);
-    tvListSig = '';
-  }
-  // 1. compose the flat screen into the framebuffer
-  gl.bindFramebuffer(gl.FRAMEBUFFER, tv.fbo);
-  gl.viewport(0, 0, LW, LH);
-  gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT);
-  gl.useProgram(tv.blit);
-  gl.uniform2f(U.res, W, H); gl.uniform1i(U.t, 0); gl.activeTexture(gl.TEXTURE0);
-  gl.enable(gl.BLEND); gl.blendEquation(gl.FUNC_ADD); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+  const sc = tv.sc = lines / H;                         // the videos follow the tube resolution
+  const VW = Math.max(16, Math.round(W * sc)), VH = Math.max(16, Math.round(H * sc));
+  const TW = Math.round(W * ts), TH = Math.round(H * ts);
+  if (tv.cv.width !== TW || tv.cv.height !== TH) { tv.cv.width = TW; tv.cv.height = TH; }
   const ident = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+  gl.useProgram(tv.blit);
+  gl.uniform1i(U.t, 0); gl.activeTexture(gl.TEXTURE0);
   const quad = (x, y, w, h, tex, opt = {}) => {
     gl.uniform4f(U.rect, x, y, w, h);
     const u = opt.uv || [0, 0, 1, 1]; gl.uniform4f(U.uvr, u[0], u[1], u[2], u[3]);
@@ -3775,15 +3778,35 @@ function tvFrame(now) {
     if (tex) gl.bindTexture(gl.TEXTURE_2D, tex);
     const t = opt.tint || [1, 1, 1, 1]; gl.uniform4f(U.tint, t[0], t[1], t[2], t[3]);
     gl.uniformMatrix3fv(U.cm, false, opt.cm || ident); const o = opt.co || [0, 0, 0]; gl.uniform3f(U.co, o[0], o[1], o[2]);
-    gl.uniform2f(U.size, w, h); gl.uniform1f(U.rad, opt.rad || 0);
+    gl.uniform2f(U.size, Math.abs(w), Math.abs(h)); gl.uniform1f(U.rad, opt.rad || 0);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   };
-  gl.bindTexture(gl.TEXTURE_2D, tv.listTex);
-  if (tvListLayer(now, W, H, sc)) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, tv.listCv);
-  quad(0, 0, W, H, tv.listTex);
 
-  const u = uni();
-  const fm = window.tvFM || filterMatrix('');
+  // A. text layer, full sharpness: titles, lines, sound icons
+  const T = tvTarget(gl, 'T', TW, TH);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, T.fbo); gl.viewport(0, 0, TW, TH);
+  gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.enable(gl.BLEND); gl.blendEquation(gl.FUNC_ADD); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+  gl.uniform2f(U.res, W, H);
+  for (const it of items) { if (!it.row || !it.row.isConnected) continue; const q = tvRowQuad(gl, it, W, H, ts); if (q) quad(q[0], q[1], q[2], q[3], q[4]); }
+  const auds = document.querySelectorAll('.aud canvas');
+  if (auds.length) {
+    if (!tv.audTex) tv.audTex = [];
+    auds.forEach((a, i) => {
+      const r = a.getBoundingClientRect(); if (!r.width) return;
+      if (!tv.audTex[i]) tv.audTex[i] = tv.newTex();
+      gl.bindTexture(gl.TEXTURE_2D, tv.audTex[i]);
+      if (now - (tv.audAt || 0) > 66) try { gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, a); } catch (err) {}
+      quad(r.left, r.top, r.width, r.height, tv.audTex[i]);
+    });
+    if (now - (tv.audAt || 0) > 66) tv.audAt = now;
+  }
+
+  // B. video layer at the tube resolution (transparent where there's no video, so the text shows through)
+  const V = tvTarget(gl, 'V', VW, VH);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, V.fbo); gl.viewport(0, 0, VW, VH);
+  gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
+  const u = u0, fm = window.tvFM || filterMatrix('');
   const ws = wins.filter(o => !o.closed).sort((a, b) => (+a.el.style.zIndex || 0) - (+b.el.style.zIndex || 0));
   for (const o of ws) {
     const r = o.el.getBoundingClientRect();
@@ -3791,13 +3814,9 @@ function tvFrame(now) {
     const src = o.fx && o.fx.cv.width ? o.fx.cv : o.v;
     if (src === o.v && (o.v.readyState < 2 || !o.v.videoWidth)) continue;
     if (!o.tvTex) o.tvTex = tv.newTex();
-    gl.bindTexture(gl.TEXTURE_2D, o.tvTex);
     const c0 = src === o.v ? (o.ec || { x: 0, y: 0, w: 1, h: 1 }) : { x: 0, y: 0, w: 1, h: 1 };
-    // only when the video has a new frame: it goes up through Safari's fast video path into ONE shared
-    // scratch texture, then is scaled down (cropped) on the GPU into this window's small texture.
-    // Nothing is read back to the CPU, and there's only ever one full-size frame in memory.
+    // only when there's a new frame: fast video upload into one shared scratch, then scaled/cropped on the GPU
     const stamp = src === o.v ? o.v.currentTime : -1;
-    const c = { x: 0, y: 0, w: 1, h: 1 };
     if (stamp < 0 || stamp !== o.tvStamp) {
       const sw = src === o.v ? o.v.videoWidth : src.width, shh = src === o.v ? o.v.videoHeight : src.height;
       const tw = Math.max(8, Math.min(Math.round(sw * c0.w), Math.ceil(r.width * sc))), th = Math.max(8, Math.min(Math.round(shh * c0.h), Math.ceil(r.height * sc)));
@@ -3809,24 +3828,19 @@ function tvFrame(now) {
         gl.bindFramebuffer(gl.FRAMEBUFFER, o.tvFbo); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, o.tvTex, 0);
         o.tvW = tw; o.tvH = th;
       }
-      gl.bindFramebuffer(gl.FRAMEBUFFER, o.tvFbo);
-      gl.viewport(0, 0, tw, th);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, o.tvFbo); gl.viewport(0, 0, tw, th);
       gl.disable(gl.BLEND);
-      // draw the cropped scratch into the small texture (rows flipped so it reads top-down like a video upload)
       gl.uniform2f(U.res, tw, th);
       quad(0, th, tw, -th, tv.scratch, { uv: [c0.x, c0.y, c0.w, c0.h] });
-      gl.uniform2f(U.res, W, H);
       gl.enable(gl.BLEND);
-      gl.bindFramebuffer(gl.FRAMEBUFFER, tv.fbo);
-      gl.viewport(0, 0, LW, LH);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, V.fbo); gl.viewport(0, 0, VW, VH);
       o.tvStamp = stamp;
     }
-    // blend modes the GPU can do directly; the rest fall back to normal
+    gl.uniform2f(U.res, W, H);
     if (u.blend === 'screen') gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_COLOR);
     else if (u.blend === 'lighten' && tv.minmax) gl.blendEquation(tv.minmax.MAX_EXT);
-    quad(r.left, r.top, r.width, r.height, o.tvTex, { uv: [c.x, c.y, c.w, c.h], cm: fm.m, co: fm.o, rad: u.corners ? Math.min(u.corners, r.width / 2, r.height / 2) : 0 });
+    quad(r.left, r.top, r.width, r.height, o.tvTex, { cm: fm.m, co: fm.o, rad: u.corners ? Math.min(u.corners, r.width / 2, r.height / 2) : 0 });
     gl.blendEquation(gl.FUNC_ADD); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-    // chrome
     const locked = o.el.classList.contains('locked');
     const bc = locked ? [1, .59, .8, .85] : [1, 1, 1, .35], bw = locked ? 1 : .6;
     if (locked) for (const [x, y, w, h] of [[r.left - 4, r.top - 4, r.width + 8, 3.5], [r.left - 4, r.bottom + .5, r.width + 8, 3.5], [r.left - 4, r.top - .5, 3.5, r.height + 1], [r.right + .5, r.top - .5, 3.5, r.height + 1]]) quad(x, y, w, h, null, { tint: [1, .44, .71, .16] });
@@ -3835,11 +3849,14 @@ function tvFrame(now) {
     if (o.el.classList.contains('top')) { quad(r.left, r.top, 40, 40, tv.xTex); quad(r.right - 40, r.bottom - 40, 40, 40, tv.rsTex); }
   }
   gl.disable(gl.BLEND);
-  // 2. bend the whole screen once onto the visible canvas
+
+  // C. bend both layers together onto the screen
   gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-  gl.viewport(0, 0, LW, LH);
+  gl.viewport(0, 0, TW, TH);
   gl.useProgram(tv.bend);
-  gl.bindTexture(gl.TEXTURE_2D, tv.fboTex);
+  gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, V.tex);
+  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, T.tex);
+  gl.uniform1i(tv.UbT, 0); gl.uniform1i(tv.UbV, 1);
   gl.uniform1f(tv.Uk, tv.k);
   gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 }
@@ -3852,14 +3869,11 @@ function tvFrame(now) {
     const target = calm ? 0 : crtBend();
     tv.k += (target - tv.k) * .2;
     if (Math.abs(tv.k - target) < .0005) tv.k = target;
-    // the tube draws when curved, or when crt is on at a lowered resolution (flat but low-res and fast)
     const on = (tv.k > .0005 || (!calm && lowRes)) && tvInit();
     document.documentElement.classList.toggle('tvon', !!on);
-    if (on) {
-      tv.cv.classList.add('on');
-      // ~30 fps is all the videos have anyway
-      if (now - tv.last >= 31) { tv.last = now; tvFrame(now); }
-    } else if (tv.cv) tv.cv.classList.remove('on');
+    // every display frame: moving titles/videos around is nearly free; videos only re-upload on new frames
+    if (on) { tv.cv.classList.add('on'); tvFrame(now); }
+    else if (tv.cv) tv.cv.classList.remove('on');
   } catch (err) {}
   requestAnimationFrame(tvLoop);
 })(performance.now());
