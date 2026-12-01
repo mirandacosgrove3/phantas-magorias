@@ -534,6 +534,9 @@ let z = 10;
 const PAD = 14;
 
 /* ================= list ================= */
+// any scroll cancels a pending title hold
+const titleHolds = new Set();
+addEventListener('scroll', () => { for (const c of titleHolds) c(); titleHolds.clear(); }, { passive: true });
 function render() {
   list.innerHTML = '';
   if (!items.length) {
@@ -558,8 +561,15 @@ function render() {
       it.skipClick = false;
       if (editing) return;
       hx = e.clientX; hy = e.clientY;
-      const pid = e.pointerId;
-      hold = setTimeout(() => { hold = null; it.skipClick = true; openTitleRadial(it, hx, hy, pid); }, 480);
+      const pid = e.pointerId, sy = scrollY;
+      if (hold) clearTimeout(hold);
+      hold = setTimeout(() => {
+        hold = null;
+        // only a real, still-held, unscrolled press opens the menu
+        if ((typeof livePtrs !== 'undefined' && !livePtrs.has(pid)) || Math.abs(scrollY - sy) > 4) return;
+        it.skipClick = true; openTitleRadial(it, hx, hy, pid);
+      }, 480);
+      titleHolds.add(() => { if (hold) { clearTimeout(hold); hold = null; } });
     });
     d.addEventListener('pointermove', e => {
       if (rad) return;
@@ -2191,7 +2201,7 @@ function resetAll() {
 /* ================= self-update ================= */
 // Bump BUILD whenever the page changes. On launch / when the app comes back to the
 // foreground it checks the live copy (skipping every cache) and reloads if it's newer.
-const BUILD = '2026-12-01-193657';
+const BUILD = '2026-12-01-230252';
 async function checkForUpdate() {
   try {
     if (!/^https?:/.test(location.protocol)) return;
@@ -2354,7 +2364,11 @@ function openRadial(menu, x, y, pid, opts) {
           hov: null, dragging: true, fx: x, fy: y, closing: false, raf: 0, onClose: opts.onClose };
   radTargets();
   radLoop();
-  lay.addEventListener('pointerdown', e => { e.stopPropagation(); e.preventDefault(); });
+  lay.addEventListener('pointerdown', e => {
+    e.stopPropagation(); e.preventDefault();
+    // a new touch while the menu's own finger is gone = the menu was left behind; close it
+    if (rad && rad.lay === lay && (e.pointerId !== rad.pid || !rad.dragging)) closeRadial();
+  });
   lay.addEventListener('click', e => e.stopPropagation());
   // a title isn't a captured window, so follow the finger at the page level
   if (rad.own) {
@@ -2425,6 +2439,7 @@ function openWinRadial(o, x, y, pid) {
 
 // title hold: the titles stay bright above a soft dim while the Y is up
 function openTitleRadial(it, x, y, pid) {
+  if (typeof livePtrs !== 'undefined' && !livePtrs.has(pid)) return;
   const dim = document.createElement('div'); dim.className = 'rdim tdim';
   document.body.append(dim);
   if (!document.documentElement.classList.contains('tvon')) list.style.zIndex = 150001;
@@ -3920,7 +3935,13 @@ function tvFrame(now) {
 // touches: what you see at a point is really at tvUnbend(point), so re-send the event there
 const tvCaptured = new Map();
 const tvRawDown = new Map();
+// fingers currently down (real ones only), so a hold can't fire for a touch that's already over
+const livePtrs = new Set();
 function tvRedirect(e) {
+  if (e.isTrusted) {
+    if (e.type === 'pointerdown') livePtrs.add(e.pointerId);
+    else if (e.type === 'pointerup' || e.type === 'pointercancel') livePtrs.delete(e.pointerId);
+  }
   if (e.type === 'pointerdown' && e.isTrusted) tvRawDown.set(e.pointerId, [e.clientX, e.clientY]);
   if (!e.isTrusted || !tv.cv || !tv.cv.classList.contains('on') || tv.k < .001) return;
   if (rad && e.type !== 'click') return;
@@ -3932,8 +3953,11 @@ function tvRedirect(e) {
   let target;
   if (e.type === 'pointerdown' || e.type === 'click' || e.type === 'contextmenu') target = document.elementFromPoint(nx, ny);
   else {
+    // a touch belongs to what it first landed on for its whole life (as the iPad does natively),
+    // so a title always hears that its touch moved, scrolled away or ended
     target = tvCaptured.get(e.pointerId);
-    if (!target || !target.isConnected || (target.hasPointerCapture && !target.hasPointerCapture(e.pointerId))) target = document.elementFromPoint(nx, ny);
+    const implicit = e.pointerType !== 'mouse';
+    if (!target || !target.isConnected || (!implicit && target.hasPointerCapture && !target.hasPointerCapture(e.pointerId))) target = document.elementFromPoint(nx, ny);
   }
   if (!target) return;
   const init = { bubbles: true, cancelable: true, composed: true, clientX: nx, clientY: ny, screenX: nx, screenY: ny,
