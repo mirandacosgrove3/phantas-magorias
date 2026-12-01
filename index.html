@@ -2190,7 +2190,7 @@ function resetAll() {
 /* ================= self-update ================= */
 // Bump BUILD whenever the page changes. On launch / when the app comes back to the
 // foreground it checks the live copy (skipping every cache) and reloads if it's newer.
-const BUILD = '2026-12-01-192145';
+const BUILD = '2026-12-01-192935';
 async function checkForUpdate() {
   try {
     if (!/^https?:/.test(location.protocol)) return;
@@ -2956,7 +2956,7 @@ function openPlayback(it) {
 
 
 /* ================= universal adjustments (per database, layered over each video's own edits) ================= */
-const UNI_DEF = { autoEnd: false, autoStart: false, cutStart: 0, cutEnd: 0, maxLen: 0, ratio: 0, mode: 'off', crt: 0, crtCurve: 50, crtRes: 480,
+const UNI_DEF = { autoEnd: false, autoStart: false, cutStart: 0, cutEnd: 0, maxLen: 0, ratio: 0, mode: 'off', crt: 0, crtCurve: 50, crtRes: 480, crtFx: 0,
                   look: 'none', bri: 100, con: 100, sat: 100, hue: 0, blend: 'normal', corners: 0 };
 const LOOKS = {
   none: '', mono: 'grayscale(1)', noir: 'grayscale(1) contrast(1.45) brightness(.9)',
@@ -3237,6 +3237,8 @@ function openUniversal() {
   const crtS = slider('crt', 0, 100, '%'); row('crt tv', crtS, 'scanlines, phosphor grid & tube colour · 0 = off');
   const curveS = slider('crtCurve', 0, 100, '%'); row('tube curve', curveS, 'bends the whole screen like tube glass · taps follow the curve · panels stay flat');
   sls.push(crtS, curveS);
+  const fxS = slider('crtFx', 0, 100, '%'); row('imperfections', fxS, 'colour fringing, smear, bloom, static, jitter & flicker over the whole screen');
+  sls.push(fxS);
   const resC = chips('crtRes', [['240', 240], ['360', 360], ['480', 480], ['720', 720], ['full', 'full']]);
   row('tube resolution', resC, 'lines on the tube: lower = softer, more like a real tv, and faster');
   row('blend', chips('blend', ['normal', 'screen', 'lighten', 'difference', 'exclusion'].map(b => [b, b])), 'how overlapping videos mix');
@@ -3493,8 +3495,8 @@ function measure() {
   if (crtK > 0) {
     const bent = crtBend() > 0;
     uniRows.push({ name: 'crt tv · ' + crtK + '%' + (bent ? ' · bent ' + (u.crtCurve ?? 50) + '%' : '') + ' · ' + (u.crtRes === 'full' ? 'full res' : (u.crtRes || 480) + ' lines'),
-      note: bent ? `the whole screen is repainted and bent once per frame (${rows.length} videos in it)` : 'one full-screen overlay + tube colour on each video',
-      cost: .3 + crtK / 200 + (bent ? .9 + rows.length * .12 : rows.length * .05) });
+      note: (bent ? `the whole screen is composed and bent once per frame (${rows.length} videos in it)` : 'one full-screen overlay + tube colour on each video') + (u.crtFx ? ` · imperfections ${u.crtFx}% (extra samples per pixel)` : ''),
+      cost: .3 + crtK / 200 + (bent ? .9 + rows.length * .12 : rows.length * .05) + (u.crtFx || 0) / 100 * .8 });
   }
   if (u.corners) uniRows.push({ name: 'corners', note: 'clipping, very light', cost: rows.length * .02 });
   if (u.ratio) uniRows.push({ name: 'same crop', note: 'no cost: just framing', cost: 0 });
@@ -3682,12 +3684,35 @@ function tvInit() {
         gl_FragColor = c; }`);
     // bends the finished screen once, like tube glass
     tv.bend = prog('attribute vec2 p; varying vec2 v; void main(){ v = p; gl_Position = vec4(p * 2. - 1., 0., 1.); }',
-      `precision mediump float; varying vec2 v; uniform sampler2D tT; uniform sampler2D tV; uniform float k;
-      void main(){ vec2 q = v * 2. - 1.; vec2 o = abs(q.yx); q = q + q * o * o * k; vec2 uv = q * .5 + .5;
+      `precision highp float; varying vec2 v; uniform sampler2D tT; uniform sampler2D tV; uniform float k;
+      uniform float f; uniform float tm; uniform vec2 px;
+      float h(vec2 p){ return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+      vec3 samp(vec2 uv){ vec4 vc = texture2D(tV, uv); return mix(texture2D(tT, uv).rgb, vc.rgb, vc.a); }
+      void main(){
+        vec2 q = v * 2. - 1.; vec2 o = abs(q.yx); q = q + q * o * o * k; vec2 uv = q * .5 + .5;
         float e = .003 + k * .03;
         float m = smoothstep(0., e, uv.x) * smoothstep(0., e, uv.y) * smoothstep(0., e, 1. - uv.x) * smoothstep(0., e, 1. - uv.y);
-        vec4 vc = texture2D(tV, uv);
-        gl_FragColor = vec4(mix(texture2D(tT, uv).rgb, vc.rgb, vc.a) * m, 1.); }`);
+        vec3 col;
+        if (f < .005) col = samp(uv);
+        else {
+          // line jitter, plus a faint tracking band that rolls down now and then
+          float line = floor(uv.y / px.y * .5);
+          float roll = fract(tm * .045) * 1.4 - .2, d = uv.y - roll;
+          float band = exp(-d * d * 900.) * f;
+          uv.x += (h(vec2(line, floor(tm * 24.))) - .5) * px.x * 2.5 * f + band * .012 * sin(uv.y * 420. + tm * 30.);
+          // colour guns slightly out of line, more toward the edges
+          vec2 dir = (uv - .5) * f * .007 + vec2(px.x * 1.6 * f, 0.);
+          col = vec3(samp(uv + dir).r, samp(uv).g, samp(uv - dir).b);
+          // horizontal smear and bloom
+          vec3 bl = (samp(uv + vec2(px.x * 2., 0.)) + samp(uv - vec2(px.x * 2., 0.)) + samp(uv + vec2(px.x * 5., 0.)) + samp(uv - vec2(px.x * 5., 0.))) * .25;
+          col = mix(col, bl, f * .45);
+          col += max(bl - .55, 0.) * f * .7;
+          col += band * .06;
+          // static and flicker
+          col += (h(uv * vec2(913., 577.) + fract(tm) * 61.) - .5) * .17 * f;
+          col *= 1. - f * .05 * h(vec2(floor(tm * 30.), 7.));
+        }
+        gl_FragColor = vec4(clamp(col, 0., 1.) * m, 1.); }`);
     if (!tv.blit || !tv.bend) return tv.ok = false;
     const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf);
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), gl.STATIC_DRAW);
@@ -3695,6 +3720,7 @@ function tvInit() {
     tv.U = {}; for (const n of ['rect', 'res', 'uvr', 't', 'useTex', 'tint', 'cm', 'co', 'size', 'rad']) tv.U[n] = gl.getUniformLocation(tv.blit, n);
     tv.Uk = gl.getUniformLocation(tv.bend, 'k');
     tv.UbT = gl.getUniformLocation(tv.bend, 'tT'); tv.UbV = gl.getUniformLocation(tv.bend, 'tV');
+    tv.Uf = gl.getUniformLocation(tv.bend, 'f'); tv.Utm = gl.getUniformLocation(tv.bend, 'tm'); tv.Upx = gl.getUniformLocation(tv.bend, 'px');
     tv.T = {}; tv.V = {};
     tv.minmax = gl.getExtension('EXT_blend_minmax');
     tv.newTex = () => { const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
@@ -3858,6 +3884,9 @@ function tvFrame(now) {
   gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, T.tex);
   gl.uniform1i(tv.UbT, 0); gl.uniform1i(tv.UbV, 1);
   gl.uniform1f(tv.Uk, tv.k);
+  gl.uniform1f(tv.Uf, tv.f || 0);
+  gl.uniform1f(tv.Utm, (now / 1000) % 600);
+  gl.uniform2f(tv.Upx, 1 / TW, 1 / TH);
   gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 }
 
@@ -3869,7 +3898,11 @@ function tvFrame(now) {
     const target = calm ? 0 : crtBend();
     tv.k += (target - tv.k) * .2;
     if (Math.abs(tv.k - target) < .0005) tv.k = target;
-    const on = (tv.k > .0005 || (!calm && lowRes)) && tvInit();
+    // imperfections ease in/out the same way, and go quiet under panels so settings stay clean
+    const fT = calm || !crtOn ? 0 : Math.max(0, Math.min(1, (u0.crtFx || 0) / 100));
+    tv.f = (tv.f || 0) + (fT - (tv.f || 0)) * .2;
+    if (Math.abs(tv.f - fT) < .002) tv.f = fT;
+    const on = (tv.k > .0005 || tv.f > .002 || (!calm && lowRes)) && tvInit();
     document.documentElement.classList.toggle('tvon', !!on);
     // every display frame: moving titles/videos around is nearly free; videos only re-upload on new frames
     if (on) { tv.cv.classList.add('on'); tvFrame(now); }
