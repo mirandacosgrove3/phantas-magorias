@@ -338,6 +338,8 @@
   /* the curved tube: one canvas over the main screen (under panels and menus), never takes touches */
   #tv { position: fixed; inset: 0; width: 100%; height: 100%; z-index: 140000; pointer-events: none; display: none; }
   #tv.on { display: block; }
+  /* while the tube is drawing, the real titles and videos stay put (still playing, still tappable) but aren't painted twice */
+  html.tvon #list, html.tvon .win { opacity: 0 !important; }
   .win { mix-blend-mode: var(--ub, normal); border-radius: var(--ur, 0); }
   .ed.uni { align-items: stretch; }
   .ed.uni .ed-foot { justify-content: center; }
@@ -2189,7 +2191,7 @@ function resetAll() {
 /* ================= self-update ================= */
 // Bump BUILD whenever the page changes. On launch / when the app comes back to the
 // foreground it checks the live copy (skipping every cache) and reloads if it's newer.
-const BUILD = '2026-12-01-184003';
+const BUILD = '2026-12-01-184700';
 async function checkForUpdate() {
   try {
     if (!/^https?:/.test(location.protocol)) return;
@@ -3613,43 +3615,6 @@ function crtBend() {
   const kCrt = typeof u.crt === 'string' ? ({ soft: 40, strong: 80 }[u.crt] || 0) : u.crt;
   return kCrt > 0 ? (u.crtCurve ?? 50) / 100 * .16 : 0;
 }
-const tv = { k: 0, cv: null, gl: null, scene: null, sx: null, tex: null, uK: null, ok: null };
-function tvInit() {
-  if (tv.ok !== null) return tv.ok;
-  try {
-    tv.cv = document.createElement('canvas'); tv.cv.id = 'tv';
-    document.body.append(tv.cv);
-    const gl = tv.gl = tv.cv.getContext('webgl', { antialias: false, alpha: false, premultipliedAlpha: false });
-    if (!gl) return tv.ok = false;
-    const sh = (t, src) => { const s = gl.createShader(t); gl.shaderSource(s, src); gl.compileShader(s); return s; };
-    const p = gl.createProgram();
-    gl.attachShader(p, sh(gl.VERTEX_SHADER, 'attribute vec2 p; varying vec2 v; void main(){ v = p * .5 + .5; gl_Position = vec4(p, 0., 1.); }'));
-    gl.attachShader(p, sh(gl.FRAGMENT_SHADER, `precision mediump float; varying vec2 v; uniform sampler2D t; uniform float k;
-      void main(){
-        vec2 q = v * 2. - 1.;
-        vec2 o = abs(q.yx);
-        q = q + q * o * o * k;                    // the tube bulge
-        vec2 uv = q * .5 + .5;
-        float e = .003 + k * .03;
-        float m = smoothstep(0., e, uv.x) * smoothstep(0., e, uv.y) * smoothstep(0., e, 1. - uv.x) * smoothstep(0., e, 1. - uv.y);
-        gl_FragColor = vec4(texture2D(t, vec2(uv.x, 1. - uv.y)).rgb * m, 1.);
-      }`));
-    gl.linkProgram(p);
-    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) return tv.ok = false;
-    gl.useProgram(p);
-    const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b);
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
-    const loc = gl.getAttribLocation(p, 'p'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
-    tv.tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, tv.tex);
-    for (const [a, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, a, v);
-    tv.uK = gl.getUniformLocation(p, 'k');
-    tv.scene = document.createElement('canvas');
-    tv.sx = tv.scene.getContext('2d');
-    tv.cv.addEventListener('webglcontextlost', e => { e.preventDefault(); tv.ok = null; tv.cv.remove(); });
-    return tv.ok = true;
-  } catch (err) { return tv.ok = false; }
-}
-
 // screen point -> where that point's content really is (the same curve the shader uses)
 function tvUnbend(x, y) {
   const W = innerWidth, H = innerHeight, k = tv.k;
@@ -3657,109 +3622,206 @@ function tvUnbend(x, y) {
   return [(qx + qx * qy * qy * k + 1) / 2 * W, (qy + qy * qx * qx * k + 1) / 2 * H];
 }
 
-function tvPaint() {
-  const s = tv.sx, dpr = Math.min(devicePixelRatio || 1, 1.5);
-  const W = innerWidth, H = innerHeight;
-  const cw = Math.round(W * dpr), ch = Math.round(H * dpr);
-  if (tv.scene.width !== cw || tv.scene.height !== ch) { tv.scene.width = cw; tv.scene.height = ch; }
-  s.setTransform(dpr, 0, 0, dpr, 0, 0);
-  s.globalAlpha = 1; s.globalCompositeOperation = 'source-over'; s.filter = 'none';
-  s.fillStyle = '#000'; s.fillRect(0, 0, W, H);
+const tv = { k: 0, ok: null, cv: null, gl: null, last: 0 };
+
+// CSS filter string -> one colour matrix (3x3 + offset), so the look is applied on the GPU for free
+function filterMatrix(str) {
+  let M = [1, 0, 0, 0, 1, 0, 0, 0, 1], O = [0, 0, 0];
+  const apply = (A, a) => {
+    const N = [], P = [];
+    for (let r = 0; r < 3; r++) {
+      for (let c = 0; c < 3; c++) N[r * 3 + c] = A[r * 3] * M[c] + A[r * 3 + 1] * M[3 + c] + A[r * 3 + 2] * M[6 + c];
+      P[r] = A[r * 3] * O[0] + A[r * 3 + 1] * O[1] + A[r * 3 + 2] * O[2] + (a ? a[r] : 0);
+    }
+    M = N; O = P;
+  };
+  const sat = s => [.213 + .787 * s, .715 - .715 * s, .072 - .072 * s, .213 - .213 * s, .715 + .285 * s, .072 - .072 * s, .213 - .213 * s, .715 - .715 * s, .072 + .928 * s];
+  for (const [, fn, arg] of (str || '').matchAll(/([a-z-]+)\(([^)]*)\)/g)) {
+    const v = parseFloat(arg), n = isNaN(v) ? 1 : v;
+    if (fn === 'saturate') apply(sat(n));
+    else if (fn === 'grayscale') apply(sat(1 - n));
+    else if (fn === 'brightness') apply([n, 0, 0, 0, n, 0, 0, 0, n]);
+    else if (fn === 'contrast') apply([n, 0, 0, 0, n, 0, 0, 0, n], [.5 - .5 * n, .5 - .5 * n, .5 - .5 * n]);
+    else if (fn === 'invert') apply([1 - 2 * n, 0, 0, 0, 1 - 2 * n, 0, 0, 0, 1 - 2 * n], [n, n, n]);
+    else if (fn === 'sepia') { const a = 1 - n; apply([.393 + .607 * a, .769 - .769 * a, .189 - .189 * a, .349 - .349 * a, .686 + .314 * a, .168 - .168 * a, .272 - .272 * a, .534 - .534 * a, .131 + .869 * a]); }
+    else if (fn === 'hue-rotate') {
+      const t = n * Math.PI / 180, c = Math.cos(t), s = Math.sin(t);
+      apply([.213 + c * .787 - s * .213, .715 - c * .715 - s * .715, .072 - c * .072 + s * .928,
+             .213 - c * .213 + s * .143, .715 + c * .285 + s * .140, .072 - c * .072 - s * .283,
+             .213 - c * .213 - s * .787, .715 - c * .715 + s * .715, .072 + c * .928 + s * .072]);
+    }
+  }
+  return { m: [M[0], M[3], M[6], M[1], M[4], M[7], M[2], M[5], M[8]], o: O };   // column-major for GLSL
+}
+
+function tvInit() {
+  if (tv.ok !== null) return tv.ok;
+  try {
+    const cv = tv.cv = document.createElement('canvas'); cv.id = 'tv'; document.body.append(cv);
+    const gl = tv.gl = cv.getContext('webgl', { antialias: false, alpha: false, premultipliedAlpha: false, depth: false, stencil: false });
+    if (!gl) return tv.ok = false;
+    const sh = (t, src) => { const s = gl.createShader(t); gl.shaderSource(s, src); gl.compileShader(s); return s; };
+    const prog = (vs, fs) => { const p = gl.createProgram(); gl.attachShader(p, sh(gl.VERTEX_SHADER, vs)); gl.attachShader(p, sh(gl.FRAGMENT_SHADER, fs)); gl.linkProgram(p); return gl.getProgramParameter(p, gl.LINK_STATUS) ? p : null; };
+    // draws one textured (or flat-colour) rectangle in screen pixels, with colour matrix and rounded corners
+    tv.blit = prog(`attribute vec2 p; uniform vec4 rect; uniform vec2 res; uniform vec4 uvr; varying vec2 uv; varying vec2 lp;
+      void main(){ vec2 pos = rect.xy + p * rect.zw; uv = uvr.xy + p * uvr.zw; lp = p * rect.zw;
+        gl_Position = vec4(pos.x / res.x * 2. - 1., 1. - pos.y / res.y * 2., 0., 1.); }`,
+      `precision mediump float; varying vec2 uv; varying vec2 lp; uniform sampler2D t; uniform float useTex; uniform vec4 tint;
+       uniform mat3 cm; uniform vec3 co; uniform vec2 size; uniform float rad;
+      void main(){
+        vec4 c = useTex > .5 ? texture2D(t, uv) : tint;
+        if (useTex > .5) c.rgb = clamp(cm * c.rgb + co, 0., 1.);
+        if (rad > 0.) { vec2 d = abs(lp - size * .5) - (size * .5 - rad); c.a *= 1. - smoothstep(-.5, .5, length(max(d, 0.)) - rad); }
+        gl_FragColor = c; }`);
+    // bends the finished screen once, like tube glass
+    tv.bend = prog('attribute vec2 p; varying vec2 v; void main(){ v = p; gl_Position = vec4(p * 2. - 1., 0., 1.); }',
+      `precision mediump float; varying vec2 v; uniform sampler2D t; uniform float k;
+      void main(){ vec2 q = v * 2. - 1.; vec2 o = abs(q.yx); q = q + q * o * o * k; vec2 uv = q * .5 + .5;
+        float e = .003 + k * .03;
+        float m = smoothstep(0., e, uv.x) * smoothstep(0., e, uv.y) * smoothstep(0., e, 1. - uv.x) * smoothstep(0., e, 1. - uv.y);
+        gl_FragColor = vec4(texture2D(t, uv).rgb * m, 1.); }`);
+    if (!tv.blit || !tv.bend) return tv.ok = false;
+    const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), gl.STATIC_DRAW);
+    for (const p of [tv.blit, tv.bend]) { const l = gl.getAttribLocation(p, 'p'); gl.enableVertexAttribArray(l); gl.vertexAttribPointer(l, 2, gl.FLOAT, false, 0, 0); }
+    tv.U = {}; for (const n of ['rect', 'res', 'uvr', 't', 'useTex', 'tint', 'cm', 'co', 'size', 'rad']) tv.U[n] = gl.getUniformLocation(tv.blit, n);
+    tv.Uk = gl.getUniformLocation(tv.bend, 'k');
+    tv.minmax = gl.getExtension('EXT_blend_minmax');
+    tv.newTex = () => { const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
+      for (const [a, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, a, v);
+      return t; };
+    tv.fboTex = tv.newTex(); tv.fbo = gl.createFramebuffer();
+    tv.listTex = tv.newTex(); tv.listCv = document.createElement('canvas'); tv.listX = tv.listCv.getContext('2d');
+    // the × and resize corner, drawn once
+    const glyph = draw => { const c = document.createElement('canvas'); c.width = c.height = 40; const x = c.getContext('2d'); x.strokeStyle = 'rgba(255,255,255,.8)'; x.lineWidth = 1; draw(x); const t = tv.newTex(); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, c); return t; };
+    tv.xTex = glyph(x => { x.beginPath(); x.moveTo(15, 15); x.lineTo(25, 25); x.moveTo(25, 15); x.lineTo(15, 25); x.stroke(); });
+    tv.rsTex = glyph(x => { x.beginPath(); x.moveTo(33.5, 21); x.lineTo(33.5, 33.5); x.lineTo(21, 33.5); x.stroke(); });
+    cv.addEventListener('webglcontextlost', e => { e.preventDefault(); tv.ok = null; cv.remove(); for (const o of wins) o.tvTex = null; });
+    return tv.ok = true;
+  } catch (err) { return tv.ok = false; }
+}
+
+// titles layer: only redrawn when something changed, and at most ~12 times a second
+let tvListSig = '', tvListAt = 0;
+function tvListLayer(now, W, H) {
+  const rows = items.filter(it => it.row && it.row.isConnected);
+  const sig = scrollY + '|' + W + 'x' + H + '|' + rows.map(it => it.row.className + (it.txt ? it.txt.textContent.length : 0)).join(',') + '|' + document.querySelectorAll('.aud').length;
+  const auds = document.querySelectorAll('.aud canvas');
+  if (sig === tvListSig && !auds.length && now - tvListAt < 1000) return false;
+  if (now - tvListAt < 80) return false;
+  tvListSig = sig; tvListAt = now;
+  const c = tv.listCv, x = tv.listX;
+  if (c.width !== W || c.height !== H) { c.width = W; c.height = H; }
+  x.clearRect(0, 0, W, H);
+  const first = rows[0] && rows[0].txt ? getComputedStyle(rows[0].txt) : null;
+  const font = first ? `${first.fontWeight} ${first.fontSize} ${first.fontFamily}` : '300 14px Helvetica';
   const fringe = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--crt-fringe')) || 0;
-
-  // titles, collapsed rainbow lines, sound icons
-  for (const it of items) {
-    const row = it.row; if (!row || !row.isConnected) continue;
-    const r = row.getBoundingClientRect();
-    if (r.bottom < 0 || r.top > H || r.right < 0 || r.left > W) continue;
-    const txt = it.txt;
-    if (txt && txt.textContent) {
-      const cs = getComputedStyle(txt);
-      s.font = `${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
-      s.textBaseline = 'middle';
-      const tr = txt.getBoundingClientRect(), y = tr.top + tr.height / 2;
-      const op = parseFloat(getComputedStyle(row).opacity) || 1;
-      if (fringe) {
-        s.globalAlpha = .45 * op;
-        s.fillStyle = 'rgb(255,40,80)'; s.fillText(txt.textContent, tr.left + fringe, y);
-        s.fillStyle = 'rgb(40,200,255)'; s.fillText(txt.textContent, tr.left - fringe, y);
-      }
-      s.globalAlpha = op; s.fillStyle = cs.color; s.fillText(txt.textContent, tr.left, y);
-      s.globalAlpha = 1;
+  x.font = font; x.textBaseline = 'middle';
+  for (const it of rows) {
+    const r = it.row.getBoundingClientRect();
+    if (r.bottom < 0 || r.top > H) continue;
+    const cl = it.row.classList;
+    const col = cl.contains('canceled') ? '#ff3b4a' : cl.contains('saved') ? '#2ee6d2' : (cl.contains('active') || cl.contains('held') || cl.contains('editing')) ? '#ff6fb5' : '#fff';
+    const text = it.txt ? it.txt.textContent : '';
+    if (text) {
+      const tr = it.txt.getBoundingClientRect(), y = tr.top + tr.height / 2;
+      if (fringe) { x.globalAlpha = .45; x.fillStyle = 'rgb(255,40,80)'; x.fillText(text, tr.left + fringe, y); x.fillStyle = 'rgb(40,200,255)'; x.fillText(text, tr.left - fringe, y); }
+      x.globalAlpha = 1; x.fillStyle = col; x.fillText(text, tr.left, y);
     }
-    const ln = row.querySelector('.ln');
-    if (ln) {
+    const ln = it.row.querySelector('.ln');
+    if (ln && cl.contains('collapsed')) {
       const lr = ln.getBoundingClientRect();
-      if (lr.width > .5) {
-        const c = getComputedStyle(ln).backgroundColor;
-        s.shadowColor = c; s.shadowBlur = 6; s.fillStyle = c;
-        s.fillRect(lr.left, lr.top, lr.width, Math.max(1.5, lr.height));
-        s.shadowBlur = 0;
-      }
+      if (lr.width > .5) { const cc = ln.style.getPropertyValue('--c') || '#fff'; x.shadowColor = cc; x.shadowBlur = 6; x.fillStyle = cc; x.fillRect(lr.left, lr.top, lr.width, 1.5); x.shadowBlur = 0; }
     }
   }
-  for (const a of document.querySelectorAll('.aud canvas')) {
-    const r = a.getBoundingClientRect(); if (r.width) try { s.drawImage(a, r.left, r.top, r.width, r.height); } catch (err) {}
-  }
+  for (const a of auds) { const r = a.getBoundingClientRect(); if (r.width) try { x.drawImage(a, r.left, r.top, r.width, r.height); } catch (err) {} }
+  return true;
+}
 
-  // videos, bottom to top, with the universal look / blend / corners
+function tvFrame(now) {
+  const gl = tv.gl, U = tv.U;
+  const W = innerWidth, H = innerHeight;           // 1x: a CRT is soft anyway, and it's far less work
+  if (tv.cv.width !== W || tv.cv.height !== H) {
+    tv.cv.width = W; tv.cv.height = H;
+    gl.bindTexture(gl.TEXTURE_2D, tv.fboTex); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, W, H, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, tv.fbo); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tv.fboTex, 0);
+    tvListSig = '';
+  }
+  // 1. compose the flat screen into the framebuffer
+  gl.bindFramebuffer(gl.FRAMEBUFFER, tv.fbo);
+  gl.viewport(0, 0, W, H);
+  gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.useProgram(tv.blit);
+  gl.uniform2f(U.res, W, H); gl.uniform1i(U.t, 0); gl.activeTexture(gl.TEXTURE0);
+  gl.enable(gl.BLEND); gl.blendEquation(gl.FUNC_ADD); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+  const ident = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+  const quad = (x, y, w, h, tex, opt = {}) => {
+    gl.uniform4f(U.rect, x, y, w, h);
+    const u = opt.uv || [0, 0, 1, 1]; gl.uniform4f(U.uvr, u[0], u[1], u[2], u[3]);
+    gl.uniform1f(U.useTex, tex ? 1 : 0);
+    if (tex) gl.bindTexture(gl.TEXTURE_2D, tex);
+    const t = opt.tint || [1, 1, 1, 1]; gl.uniform4f(U.tint, t[0], t[1], t[2], t[3]);
+    gl.uniformMatrix3fv(U.cm, false, opt.cm || ident); const o = opt.co || [0, 0, 0]; gl.uniform3f(U.co, o[0], o[1], o[2]);
+    gl.uniform2f(U.size, w, h); gl.uniform1f(U.rad, opt.rad || 0);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  };
+  gl.bindTexture(gl.TEXTURE_2D, tv.listTex);
+  if (tvListLayer(now, W, H)) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, tv.listCv);
+  quad(0, 0, W, H, tv.listTex);
+
   const u = uni();
-  const look = getComputedStyle(document.documentElement).getPropertyValue('--uf').trim() || 'none';
+  const fm = filterMatrix(getComputedStyle(document.documentElement).getPropertyValue('--uf'));
   const ws = wins.filter(o => !o.closed).sort((a, b) => (+a.el.style.zIndex || 0) - (+b.el.style.zIndex || 0));
   for (const o of ws) {
     const r = o.el.getBoundingClientRect();
     if (r.bottom < 0 || r.top > H || r.right < 0 || r.left > W) continue;
-    s.save();
-    s.globalCompositeOperation = u.blend === 'normal' ? 'source-over' : u.blend;
-    if (u.corners && s.roundRect) { s.beginPath(); s.roundRect(r.left, r.top, r.width, r.height, Math.min(u.corners, r.width / 2, r.height / 2)); s.clip(); }
-    else { s.beginPath(); s.rect(r.left, r.top, r.width, r.height); s.clip(); }
-    s.fillStyle = '#000'; if (u.blend === 'normal') s.fillRect(r.left, r.top, r.width, r.height);
-    s.filter = look;
-    try {
-      if (o.fx && o.fx.cv.width) s.drawImage(o.fx.cv, r.left, r.top, r.width, r.height);
-      else if (o.v.videoWidth) {
-        const c = o.ec || { x: 0, y: 0, w: 1, h: 1 }, vw = o.v.videoWidth, vh = o.v.videoHeight;
-        s.drawImage(o.v, c.x * vw, c.y * vh, c.w * vw, c.h * vh, r.left, r.top, r.width, r.height);
-      }
-    } catch (err) {}
-    s.restore();
-    // window chrome
-    s.save();
-    if (o.el.classList.contains('locked')) {
-      s.shadowColor = 'rgba(255,111,181,.5)'; s.shadowBlur = 18;
-      s.strokeStyle = 'rgba(255,150,205,.85)'; s.lineWidth = 1; s.strokeRect(r.left - .5, r.top - .5, r.width + 1, r.height + 1);
-    } else { s.strokeStyle = 'rgba(255,255,255,.35)'; s.lineWidth = .5; s.strokeRect(r.left, r.top, r.width, r.height); }
-    s.shadowBlur = 0;
-    if (o.el.classList.contains('top')) {
-      s.strokeStyle = 'rgba(255,255,255,.8)'; s.lineWidth = 1;
-      s.beginPath(); s.moveTo(r.left + 15, r.top + 15); s.lineTo(r.left + 25, r.top + 25); s.moveTo(r.left + 25, r.top + 15); s.lineTo(r.left + 15, r.top + 25); s.stroke();
-      s.beginPath(); s.moveTo(r.right - 7, r.bottom - 19); s.lineTo(r.right - 7, r.bottom - 7); s.lineTo(r.right - 19, r.bottom - 7); s.stroke();
-    }
-    s.restore();
+    const src = o.fx && o.fx.cv.width ? o.fx.cv : o.v;
+    if (src === o.v && (o.v.readyState < 2 || !o.v.videoWidth)) continue;
+    if (!o.tvTex) o.tvTex = tv.newTex();
+    gl.bindTexture(gl.TEXTURE_2D, o.tvTex);
+    // only send a frame when the video actually has a new one
+    const stamp = src === o.v ? o.v.currentTime : -1;
+    if (stamp < 0 || stamp !== o.tvStamp) { try { gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src); } catch (err) { continue; } o.tvStamp = stamp; }
+    const c = src === o.v ? (o.ec || { x: 0, y: 0, w: 1, h: 1 }) : { x: 0, y: 0, w: 1, h: 1 };
+    // blend modes the GPU can do directly; the rest fall back to normal
+    if (u.blend === 'screen') gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_COLOR);
+    else if (u.blend === 'lighten' && tv.minmax) gl.blendEquation(tv.minmax.MAX_EXT);
+    quad(r.left, r.top, r.width, r.height, o.tvTex, { uv: [c.x, c.y, c.w, c.h], cm: fm.m, co: fm.o, rad: u.corners ? Math.min(u.corners, r.width / 2, r.height / 2) : 0 });
+    gl.blendEquation(gl.FUNC_ADD); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    // chrome
+    const locked = o.el.classList.contains('locked');
+    const bc = locked ? [1, .59, .8, .85] : [1, 1, 1, .35], bw = locked ? 1 : .6;
+    if (locked) for (const [x, y, w, h] of [[r.left - 4, r.top - 4, r.width + 8, 3.5], [r.left - 4, r.bottom + .5, r.width + 8, 3.5], [r.left - 4, r.top - .5, 3.5, r.height + 1], [r.right + .5, r.top - .5, 3.5, r.height + 1]]) quad(x, y, w, h, null, { tint: [1, .44, .71, .16] });
+    quad(r.left, r.top, r.width, bw, null, { tint: bc }); quad(r.left, r.bottom - bw, r.width, bw, null, { tint: bc });
+    quad(r.left, r.top, bw, r.height, null, { tint: bc }); quad(r.right - bw, r.top, bw, r.height, null, { tint: bc });
+    if (o.el.classList.contains('top')) { quad(r.left, r.top, 40, 40, tv.xTex); quad(r.right - 40, r.bottom - 40, 40, 40, tv.rsTex); }
   }
+  gl.disable(gl.BLEND);
+  // 2. bend the whole screen once onto the visible canvas
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.viewport(0, 0, W, H);
+  gl.useProgram(tv.bend);
+  gl.bindTexture(gl.TEXTURE_2D, tv.fboTex);
+  gl.uniform1f(tv.Uk, tv.k);
+  gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 }
 
-(function tvLoop() {
+(function tvLoop(now) {
   try {
     const calm = document.documentElement.classList.contains('calm') || !!document.querySelector('.ed');
     const target = calm ? 0 : crtBend();
-    tv.k += (target - tv.k) * .18;
+    tv.k += (target - tv.k) * .2;
     if (Math.abs(tv.k - target) < .0005) tv.k = target;
-    if (tv.k > .0005 && tvInit()) {
-      const gl = tv.gl, dpr = Math.min(devicePixelRatio || 1, 1.5);
-      const cw = Math.round(innerWidth * dpr), ch = Math.round(innerHeight * dpr);
-      if (tv.cv.width !== cw || tv.cv.height !== ch) { tv.cv.width = cw; tv.cv.height = ch; }
-      tvPaint();
-      gl.viewport(0, 0, cw, ch);
-      gl.bindTexture(gl.TEXTURE_2D, tv.tex);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, tv.scene);
-      gl.uniform1f(tv.uK, tv.k);
-      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    const on = tv.k > .0005 && tvInit();
+    document.documentElement.classList.toggle('tvon', !!on);
+    if (on) {
       tv.cv.classList.add('on');
+      // ~30 fps is all the videos have anyway
+      if (now - tv.last >= 31) { tv.last = now; tvFrame(now); }
     } else if (tv.cv) tv.cv.classList.remove('on');
   } catch (err) {}
   requestAnimationFrame(tvLoop);
-})();
+})(performance.now());
 
 // touches: what you see at a point is really at tvUnbend(point), so re-send the event there
 const tvCaptured = new Map();
