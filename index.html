@@ -334,9 +334,10 @@
   .win.fx video, .ed-box.fx video { opacity: 0; }
   .ed-tools.modes { flex-wrap: wrap; justify-content: center; max-width: 92vw; }
   /* ---- universal adjustments ---- */
-  .win video, .win .fxc, .win .crtc { filter: var(--uf, none); }
-  .crtc { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
-  .win.crtgl video, .win.crtgl .fxc { opacity: 0; filter: none; }
+  .win video, .win .fxc { filter: var(--uf, none); }
+  /* the curved tube: one canvas over the main screen (under panels and menus), never takes touches */
+  #tv { position: fixed; inset: 0; width: 100%; height: 100%; z-index: 140000; pointer-events: none; display: none; }
+  #tv.on { display: block; }
   .win { mix-blend-mode: var(--ub, normal); border-radius: var(--ur, 0); }
   .ed.uni { align-items: stretch; }
   .ed.uni .ed-foot { justify-content: center; }
@@ -2188,7 +2189,7 @@ function resetAll() {
 /* ================= self-update ================= */
 // Bump BUILD whenever the page changes. On launch / when the app comes back to the
 // foreground it checks the live copy (skipping every cache) and reloads if it's newer.
-const BUILD = '2026-12-01-183244';
+const BUILD = '2026-12-01-184003';
 async function checkForUpdate() {
   try {
     if (!/^https?:/.test(location.protocol)) return;
@@ -3227,7 +3228,7 @@ function openUniversal() {
     .map(([lab, k, a, b]) => { const s = slider(k, a, b, k === 'hue' ? '°' : '%'); row(lab, s); return s; });
   if (typeof u.crt === 'string') u.crt = ({ soft: 40, strong: 80 }[u.crt] || 0);
   const crtS = slider('crt', 0, 100, '%'); row('crt tv', crtS, 'scanlines, phosphor grid & tube colour · 0 = off');
-  const curveS = slider('crtCurve', 0, 100, '%'); row('tube curve', curveS, 'bends the videos themselves like tube glass, plus rounder screen corners · taps stay exact');
+  const curveS = slider('crtCurve', 0, 100, '%'); row('tube curve', curveS, 'bends the whole screen like tube glass · taps follow the curve · panels stay flat');
   sls.push(crtS, curveS);
   row('blend', chips('blend', ['normal', 'screen', 'lighten', 'difference', 'exclusion'].map(b => [b, b])), 'how overlapping videos mix');
   const rs = document.createElement('div'); rs.className = 'uni-reset'; rs.textContent = 'reset all';
@@ -3438,7 +3439,7 @@ const perf = { frames: [], worst: [] };
   requestAnimationFrame(fpsSample);
 })(performance.now());
 // CRT eases off whenever a panel, editor or menu is up, so it never gets in the way of reading settings
-setInterval(() => { document.documentElement.classList.toggle('calm', !!(edOpen || rad || editing || (typeof dbp !== 'undefined' && dbp.classList.contains('open')))); }, 200);
+setInterval(() => { document.documentElement.classList.toggle('calm', !!(edOpen || rad || focus || editing || (typeof dbp !== 'undefined' && dbp.classList.contains('open')))); }, 120);
 function fpsNow() {
   const f = perf.frames; if (f.length < 2) return { fps: 0, jank: 0 };
   const recent = f.filter(t => f[f.length - 1] - t <= 1000);
@@ -3483,8 +3484,8 @@ function measure() {
   if (crtK > 0) {
     const bent = crtBend() > 0;
     uniRows.push({ name: 'crt tv · ' + crtK + '%' + (bent ? ' · bent ' + (u.crtCurve ?? 50) + '%' : ''),
-      note: bent ? `overlay + every video re-drawn through the curve each frame (${rows.length} open)` : 'one full-screen overlay + tube colour on each video',
-      cost: .3 + crtK / 200 + rows.length * (bent ? .35 : .05) });
+      note: bent ? `the whole screen is repainted and bent once per frame (${rows.length} videos in it)` : 'one full-screen overlay + tube colour on each video',
+      cost: .3 + crtK / 200 + (bent ? .9 + rows.length * .12 : rows.length * .05) });
   }
   if (u.corners) uniRows.push({ name: 'corners', note: 'clipping, very light', cost: rows.length * .02 });
   if (u.ratio) uniRows.push({ name: 'same crop', note: 'no cost: just framing', cost: 0 });
@@ -3602,96 +3603,191 @@ function openPerf() {
 }
 
 
-/* ================= CRT curvature on the media itself (one shared WebGL context bends every window) ================= */
-const crtGL = (() => {
-  let gl = null, cv = null, prog = null, tex = null, uK = null, uCrop = null, ok = null;
-  const VS = 'attribute vec2 p; varying vec2 v; void main(){ v = p * .5 + .5; gl_Position = vec4(p, 0., 1.); }';
-  // classic CRT bend: points are pushed outward the further they are from the centre, so the picture bulges
-  // toward you and its corners round off into black
-  const FS = `precision mediump float; varying vec2 v; uniform sampler2D t; uniform float k; uniform vec4 crop;
-    void main(){
-      vec2 q = v * 2. - 1.;
-      vec2 off = abs(q.yx);
-      q = q + q * off * off * k;
-      vec2 uv = q * .5 + .5;
-      float edge = .004 + k * .02;
-      float m = smoothstep(0., edge, uv.x) * smoothstep(0., edge, uv.y) * smoothstep(0., edge, 1. - uv.x) * smoothstep(0., edge, 1. - uv.y);
-      vec2 s = crop.xy + vec2(uv.x, 1. - uv.y) * crop.zw;
-      gl_FragColor = vec4(texture2D(t, s).rgb * m, 1.);
-    }`;
-  function init() {
-    if (ok !== null) return ok;
-    try {
-      cv = document.createElement('canvas');
-      gl = cv.getContext('webgl', { antialias: false, premultipliedAlpha: false, preserveDrawingBuffer: true });
-      if (!gl) return ok = false;
-      const sh = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); return s; };
-      prog = gl.createProgram();
-      gl.attachShader(prog, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, FS));
-      gl.linkProgram(prog);
-      if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) return ok = false;
-      gl.useProgram(prog);
-      const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf);
-      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
-      const loc = gl.getAttribLocation(prog, 'p'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
-      tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, tex);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-      uK = gl.getUniformLocation(prog, 'k'); uCrop = gl.getUniformLocation(prog, 'crop');
-      cv.addEventListener('webglcontextlost', e => { e.preventDefault(); ok = null; });
-      return ok = true;
-    } catch (err) { return ok = false; }
-  }
-  return {
-    render(src, crop, W, H, k, out) {
-      if (!init()) return false;
-      if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; }
-      gl.viewport(0, 0, W, H);
-      try { gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src); } catch (err) { return false; }
-      gl.uniform1f(uK, k);
-      gl.uniform4f(uCrop, crop.x, crop.y, crop.w, crop.h);
-      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-      out.drawImage(cv, 0, 0);
-      return true;
-    }
-  };
-})();
 
+/* ================= CRT: the whole app on one curved tube =================
+   Each frame the main screen (titles, lines, sound icons, videos, window chrome) is painted into one
+   scene canvas, then bent once on the GPU onto a single full-screen canvas. Touches are translated back
+   through the same curve so tapping what you see still hits it. Panels and menus open flat. */
 function crtBend() {
   const u = uni();
   const kCrt = typeof u.crt === 'string' ? ({ soft: 40, strong: 80 }[u.crt] || 0) : u.crt;
-  return kCrt > 0 ? (u.crtCurve ?? 50) / 100 * .22 : 0;
+  return kCrt > 0 ? (u.crtCurve ?? 50) / 100 * .16 : 0;
 }
-(function crtTick() {
-  try { crtFrame(); } catch (err) {}
-  requestAnimationFrame(crtTick);
-})();
-function crtFrame() {
-  const k = crtBend();
-  const dpr = Math.min(devicePixelRatio || 1, 1.5);
-  for (const o of wins) {
-    if (o.closed) continue;
-    if (!k) { if (o.crtc) { o.crtc.remove(); o.crtc = null; o.el.classList.remove('crtgl'); } continue; }
-    if (o.left > innerWidth || o.top > innerHeight || o.left + o.w < 0 || o.top + o.h < 0) continue;
-    const src = o.fx ? o.fx.cv : o.v;
-    if (src === o.v ? o.v.readyState < 2 || !o.v.videoWidth : !src.width) continue;
-    if (!o.crtc) {
-      o.crtc = document.createElement('canvas'); o.crtc.className = 'crtc';
-      (o.fx ? o.fx.cv : o.v).after(o.crtc);
-      o.crtx = o.crtc.getContext('2d');
+const tv = { k: 0, cv: null, gl: null, scene: null, sx: null, tex: null, uK: null, ok: null };
+function tvInit() {
+  if (tv.ok !== null) return tv.ok;
+  try {
+    tv.cv = document.createElement('canvas'); tv.cv.id = 'tv';
+    document.body.append(tv.cv);
+    const gl = tv.gl = tv.cv.getContext('webgl', { antialias: false, alpha: false, premultipliedAlpha: false });
+    if (!gl) return tv.ok = false;
+    const sh = (t, src) => { const s = gl.createShader(t); gl.shaderSource(s, src); gl.compileShader(s); return s; };
+    const p = gl.createProgram();
+    gl.attachShader(p, sh(gl.VERTEX_SHADER, 'attribute vec2 p; varying vec2 v; void main(){ v = p * .5 + .5; gl_Position = vec4(p, 0., 1.); }'));
+    gl.attachShader(p, sh(gl.FRAGMENT_SHADER, `precision mediump float; varying vec2 v; uniform sampler2D t; uniform float k;
+      void main(){
+        vec2 q = v * 2. - 1.;
+        vec2 o = abs(q.yx);
+        q = q + q * o * o * k;                    // the tube bulge
+        vec2 uv = q * .5 + .5;
+        float e = .003 + k * .03;
+        float m = smoothstep(0., e, uv.x) * smoothstep(0., e, uv.y) * smoothstep(0., e, 1. - uv.x) * smoothstep(0., e, 1. - uv.y);
+        gl_FragColor = vec4(texture2D(t, vec2(uv.x, 1. - uv.y)).rgb * m, 1.);
+      }`));
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) return tv.ok = false;
+    gl.useProgram(p);
+    const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+    const loc = gl.getAttribLocation(p, 'p'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+    tv.tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, tv.tex);
+    for (const [a, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, a, v);
+    tv.uK = gl.getUniformLocation(p, 'k');
+    tv.scene = document.createElement('canvas');
+    tv.sx = tv.scene.getContext('2d');
+    tv.cv.addEventListener('webglcontextlost', e => { e.preventDefault(); tv.ok = null; tv.cv.remove(); });
+    return tv.ok = true;
+  } catch (err) { return tv.ok = false; }
+}
+
+// screen point -> where that point's content really is (the same curve the shader uses)
+function tvUnbend(x, y) {
+  const W = innerWidth, H = innerHeight, k = tv.k;
+  const qx = x / W * 2 - 1, qy = y / H * 2 - 1;
+  return [(qx + qx * qy * qy * k + 1) / 2 * W, (qy + qy * qx * qx * k + 1) / 2 * H];
+}
+
+function tvPaint() {
+  const s = tv.sx, dpr = Math.min(devicePixelRatio || 1, 1.5);
+  const W = innerWidth, H = innerHeight;
+  const cw = Math.round(W * dpr), ch = Math.round(H * dpr);
+  if (tv.scene.width !== cw || tv.scene.height !== ch) { tv.scene.width = cw; tv.scene.height = ch; }
+  s.setTransform(dpr, 0, 0, dpr, 0, 0);
+  s.globalAlpha = 1; s.globalCompositeOperation = 'source-over'; s.filter = 'none';
+  s.fillStyle = '#000'; s.fillRect(0, 0, W, H);
+  const fringe = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--crt-fringe')) || 0;
+
+  // titles, collapsed rainbow lines, sound icons
+  for (const it of items) {
+    const row = it.row; if (!row || !row.isConnected) continue;
+    const r = row.getBoundingClientRect();
+    if (r.bottom < 0 || r.top > H || r.right < 0 || r.left > W) continue;
+    const txt = it.txt;
+    if (txt && txt.textContent) {
+      const cs = getComputedStyle(txt);
+      s.font = `${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+      s.textBaseline = 'middle';
+      const tr = txt.getBoundingClientRect(), y = tr.top + tr.height / 2;
+      const op = parseFloat(getComputedStyle(row).opacity) || 1;
+      if (fringe) {
+        s.globalAlpha = .45 * op;
+        s.fillStyle = 'rgb(255,40,80)'; s.fillText(txt.textContent, tr.left + fringe, y);
+        s.fillStyle = 'rgb(40,200,255)'; s.fillText(txt.textContent, tr.left - fringe, y);
+      }
+      s.globalAlpha = op; s.fillStyle = cs.color; s.fillText(txt.textContent, tr.left, y);
+      s.globalAlpha = 1;
     }
-    const W = Math.max(2, Math.round(o.el.clientWidth * dpr)), H = Math.max(2, Math.round(o.el.clientHeight * dpr));
-    let resized = false;
-    if (o.crtc.width !== W || o.crtc.height !== H) { o.crtc.width = W; o.crtc.height = H; resized = true; }
-    // only redraw when there's a new frame (effects canvases change every frame)
-    const stamp = src === o.v ? o.v.currentTime : -1;
-    if (!resized && stamp >= 0 && stamp === o.crtT && o.crtK === k) continue;
-    o.crtT = stamp; o.crtK = k;
-    const c = src === o.v ? (o.ec || { x: 0, y: 0, w: 1, h: 1 }) : { x: 0, y: 0, w: 1, h: 1 };
-    if (crtGL.render(src, c, W, H, k, o.crtx)) o.el.classList.add('crtgl');
-    else { o.crtc.remove(); o.crtc = null; o.el.classList.remove('crtgl'); }
+    const ln = row.querySelector('.ln');
+    if (ln) {
+      const lr = ln.getBoundingClientRect();
+      if (lr.width > .5) {
+        const c = getComputedStyle(ln).backgroundColor;
+        s.shadowColor = c; s.shadowBlur = 6; s.fillStyle = c;
+        s.fillRect(lr.left, lr.top, lr.width, Math.max(1.5, lr.height));
+        s.shadowBlur = 0;
+      }
+    }
+  }
+  for (const a of document.querySelectorAll('.aud canvas')) {
+    const r = a.getBoundingClientRect(); if (r.width) try { s.drawImage(a, r.left, r.top, r.width, r.height); } catch (err) {}
+  }
+
+  // videos, bottom to top, with the universal look / blend / corners
+  const u = uni();
+  const look = getComputedStyle(document.documentElement).getPropertyValue('--uf').trim() || 'none';
+  const ws = wins.filter(o => !o.closed).sort((a, b) => (+a.el.style.zIndex || 0) - (+b.el.style.zIndex || 0));
+  for (const o of ws) {
+    const r = o.el.getBoundingClientRect();
+    if (r.bottom < 0 || r.top > H || r.right < 0 || r.left > W) continue;
+    s.save();
+    s.globalCompositeOperation = u.blend === 'normal' ? 'source-over' : u.blend;
+    if (u.corners && s.roundRect) { s.beginPath(); s.roundRect(r.left, r.top, r.width, r.height, Math.min(u.corners, r.width / 2, r.height / 2)); s.clip(); }
+    else { s.beginPath(); s.rect(r.left, r.top, r.width, r.height); s.clip(); }
+    s.fillStyle = '#000'; if (u.blend === 'normal') s.fillRect(r.left, r.top, r.width, r.height);
+    s.filter = look;
+    try {
+      if (o.fx && o.fx.cv.width) s.drawImage(o.fx.cv, r.left, r.top, r.width, r.height);
+      else if (o.v.videoWidth) {
+        const c = o.ec || { x: 0, y: 0, w: 1, h: 1 }, vw = o.v.videoWidth, vh = o.v.videoHeight;
+        s.drawImage(o.v, c.x * vw, c.y * vh, c.w * vw, c.h * vh, r.left, r.top, r.width, r.height);
+      }
+    } catch (err) {}
+    s.restore();
+    // window chrome
+    s.save();
+    if (o.el.classList.contains('locked')) {
+      s.shadowColor = 'rgba(255,111,181,.5)'; s.shadowBlur = 18;
+      s.strokeStyle = 'rgba(255,150,205,.85)'; s.lineWidth = 1; s.strokeRect(r.left - .5, r.top - .5, r.width + 1, r.height + 1);
+    } else { s.strokeStyle = 'rgba(255,255,255,.35)'; s.lineWidth = .5; s.strokeRect(r.left, r.top, r.width, r.height); }
+    s.shadowBlur = 0;
+    if (o.el.classList.contains('top')) {
+      s.strokeStyle = 'rgba(255,255,255,.8)'; s.lineWidth = 1;
+      s.beginPath(); s.moveTo(r.left + 15, r.top + 15); s.lineTo(r.left + 25, r.top + 25); s.moveTo(r.left + 25, r.top + 15); s.lineTo(r.left + 15, r.top + 25); s.stroke();
+      s.beginPath(); s.moveTo(r.right - 7, r.bottom - 19); s.lineTo(r.right - 7, r.bottom - 7); s.lineTo(r.right - 19, r.bottom - 7); s.stroke();
+    }
+    s.restore();
   }
 }
+
+(function tvLoop() {
+  try {
+    const calm = document.documentElement.classList.contains('calm') || !!document.querySelector('.ed');
+    const target = calm ? 0 : crtBend();
+    tv.k += (target - tv.k) * .18;
+    if (Math.abs(tv.k - target) < .0005) tv.k = target;
+    if (tv.k > .0005 && tvInit()) {
+      const gl = tv.gl, dpr = Math.min(devicePixelRatio || 1, 1.5);
+      const cw = Math.round(innerWidth * dpr), ch = Math.round(innerHeight * dpr);
+      if (tv.cv.width !== cw || tv.cv.height !== ch) { tv.cv.width = cw; tv.cv.height = ch; }
+      tvPaint();
+      gl.viewport(0, 0, cw, ch);
+      gl.bindTexture(gl.TEXTURE_2D, tv.tex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, tv.scene);
+      gl.uniform1f(tv.uK, tv.k);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      tv.cv.classList.add('on');
+    } else if (tv.cv) tv.cv.classList.remove('on');
+  } catch (err) {}
+  requestAnimationFrame(tvLoop);
+})();
+
+// touches: what you see at a point is really at tvUnbend(point), so re-send the event there
+const tvCaptured = new Map();
+function tvRedirect(e) {
+  if (!e.isTrusted || !tv.cv || !tv.cv.classList.contains('on') || tv.k < .001) return;
+  if (e.target && e.target.closest && e.target.closest('.ed, .rlay, .rdim, .dbp, .kb, .xkb, .bar, .toast, #crt')) return;
+  const [nx, ny] = tvUnbend(e.clientX, e.clientY);
+  e.stopImmediatePropagation(); e.preventDefault();
+  let target;
+  if (e.type === 'pointerdown' || e.type === 'click' || e.type === 'contextmenu') target = document.elementFromPoint(nx, ny);
+  else {
+    target = tvCaptured.get(e.pointerId);
+    if (!target || !target.isConnected || (target.hasPointerCapture && !target.hasPointerCapture(e.pointerId))) target = document.elementFromPoint(nx, ny);
+  }
+  if (!target) return;
+  const init = { bubbles: true, cancelable: true, composed: true, clientX: nx, clientY: ny, screenX: nx, screenY: ny,
+                 button: e.button, buttons: e.buttons, pointerId: e.pointerId, pointerType: e.pointerType, isPrimary: e.isPrimary,
+                 width: e.width, height: e.height, pressure: e.pressure };
+  const ev = e.type.startsWith('pointer') ? new PointerEvent(e.type, init) : new MouseEvent(e.type, init);
+  target.dispatchEvent(ev);
+  if (e.type === 'pointerdown') tvCaptured.set(e.pointerId, target);
+  if (e.type === 'pointerup' || e.type === 'pointercancel') {
+    const c = tvCaptured.get(e.pointerId);
+    tvCaptured.delete(e.pointerId);
+    try { if (c && c.hasPointerCapture && c.hasPointerCapture(e.pointerId)) c.releasePointerCapture(e.pointerId); } catch (err) {}
+  }
+}
+for (const t of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'click', 'contextmenu']) addEventListener(t, tvRedirect, true);
 
 const fmtT = t => { t = Math.max(0, t); const m = Math.floor(t / 60), s = t - m * 60; return m + ':' + (s < 10 ? '0' : '') + s.toFixed(1); };
 
