@@ -336,7 +336,7 @@
   /* ---- universal adjustments ---- */
   .win video, .win .fxc { filter: var(--uf, none); }
   /* the curved tube: one canvas over the main screen (under panels and menus), never takes touches */
-  #tv { position: fixed; inset: 0; width: 100%; height: 100%; z-index: 140000; pointer-events: none; display: none; }
+  #tv { position: fixed; inset: 0; width: 100%; height: 100%; z-index: 90000; pointer-events: none; display: none; }
   #tv.on { display: block; }
 
   .win { mix-blend-mode: var(--ub, normal); border-radius: var(--ur, 0); }
@@ -464,7 +464,7 @@
   .toast.on { opacity: 1; transform: translate(-50%, 0); }
   .toast b { font-weight: 300; color: #2ee6d2; cursor: pointer; padding: 4px 2px; }
   /* ---- CRT mode: an optical tube over everything (no real warp, so taps land exactly where they look) ---- */
-  #crt { position: fixed; inset: 0; z-index: 400000; pointer-events: none; display: none; overflow: hidden; }
+  #crt { position: fixed; inset: 0; z-index: 95000; pointer-events: none; display: none; overflow: hidden; }
   html.crt #crt { display: block; }
   #crt > i { position: absolute; inset: 0; pointer-events: none; }
   /* scanlines */
@@ -497,9 +497,10 @@
   html.crt .t .txt, html.crt .ed, html.crt .ri svg .tx { text-shadow: var(--crt-fringe, .6px) 0 rgba(255,40,80,.45), calc(var(--crt-fringe, .6px) * -1) 0 rgba(40,200,255,.45); }
   /* softer while a panel or menu is open, so settings stay easy to read */
   /* settings never get clipped: with a panel or menu up the tube corners open fully and everything eases off */
-  html.crt.calm #crt { opacity: .45; }
-  html.crt.calm #crt .tube { box-shadow: none; }
-  html.crt.calm #crt .tube::after, html.crt.calm #crt .vig { opacity: 0; }
+  /* menus, panels and keyboards sit above the tube and its glass, so none of it carries onto them.
+     While renaming, the titles come up flat above it too. */
+  html.tvlift #list { z-index: 95001; }
+  html.tvlift .t .txt { text-shadow: none !important; }
 
 </style>
 </head>
@@ -2190,7 +2191,7 @@ function resetAll() {
 /* ================= self-update ================= */
 // Bump BUILD whenever the page changes. On launch / when the app comes back to the
 // foreground it checks the live copy (skipping every cache) and reloads if it's newer.
-const BUILD = '2026-12-01-192935';
+const BUILD = '2026-12-01-193657';
 async function checkForUpdate() {
   try {
     if (!/^https?:/.test(location.protocol)) return;
@@ -2276,6 +2277,8 @@ function gooDefs() {
 // menu: WIN_MENU / TITLE_MENU; run(k) does the chosen thing; dim/lift = what stays bright
 function openRadial(menu, x, y, pid, opts) {
   closeRadial(true);
+  // under the curved tube, open right where the finger actually is on the glass
+  if (typeof tvRawDown !== 'undefined' && document.documentElement.classList.contains('tvon') && tvRawDown.has(pid)) [x, y] = tvRawDown.get(pid);
   if (navigator.vibrate) try { navigator.vibrate(8); } catch (err) {}
   const deg = Math.PI / 180;
   // turn (videos) or mirror (titles) the whole shape so nothing lands off screen
@@ -2424,7 +2427,7 @@ function openWinRadial(o, x, y, pid) {
 function openTitleRadial(it, x, y, pid) {
   const dim = document.createElement('div'); dim.className = 'rdim tdim';
   document.body.append(dim);
-  list.style.zIndex = 150001;
+  if (!document.documentElement.classList.contains('tvon')) list.style.zIndex = 150001;
   void dim.offsetWidth; dim.classList.add('on');
   it.row.classList.add('held');
   const noScroll = e => e.preventDefault();
@@ -3814,7 +3817,8 @@ function tvFrame(now) {
   gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT);
   gl.enable(gl.BLEND); gl.blendEquation(gl.FUNC_ADD); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
   gl.uniform2f(U.res, W, H);
-  for (const it of items) { if (!it.row || !it.row.isConnected) continue; const q = tvRowQuad(gl, it, W, H, ts); if (q) quad(q[0], q[1], q[2], q[3], q[4]); }
+  if (!document.documentElement.classList.contains('tvlift'))
+    for (const it of items) { if (!it.row || !it.row.isConnected) continue; const q = tvRowQuad(gl, it, W, H, ts); if (q) quad(q[0], q[1], q[2], q[3], q[4]); }
   const auds = document.querySelectorAll('.aud canvas');
   if (auds.length) {
     if (!tv.audTex) tv.audTex = [];
@@ -3833,7 +3837,7 @@ function tvFrame(now) {
   gl.bindFramebuffer(gl.FRAMEBUFFER, V.fbo); gl.viewport(0, 0, VW, VH);
   gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
   const u = u0, fm = window.tvFM || filterMatrix('');
-  const ws = wins.filter(o => !o.closed).sort((a, b) => (+a.el.style.zIndex || 0) - (+b.el.style.zIndex || 0));
+  const ws = wins.filter(o => !o.closed && !(focus && focus.o === o)).sort((a, b) => (+a.el.style.zIndex || 0) - (+b.el.style.zIndex || 0));
   for (const o of ws) {
     const r = o.el.getBoundingClientRect();
     if (r.bottom < 0 || r.top > H || r.right < 0 || r.left > W) continue;
@@ -3895,17 +3899,19 @@ function tvFrame(now) {
     const calm = document.documentElement.classList.contains('calm') || !!document.querySelector('.ed');
     const u0 = uni(), crtOn = (typeof u0.crt === 'string' ? ({ soft: 40, strong: 80 }[u0.crt] || 0) : u0.crt) > 0;
     const lowRes = crtOn && u0.crtRes !== 'full' && +u0.crtRes < innerHeight;
-    const target = calm ? 0 : crtBend();
+    const target = crtBend();
     tv.k += (target - tv.k) * .2;
     if (Math.abs(tv.k - target) < .0005) tv.k = target;
     // imperfections ease in/out the same way, and go quiet under panels so settings stay clean
-    const fT = calm || !crtOn ? 0 : Math.max(0, Math.min(1, (u0.crtFx || 0) / 100));
+    const fT = !crtOn ? 0 : Math.max(0, Math.min(1, (u0.crtFx || 0) / 100));
     tv.f = (tv.f || 0) + (fT - (tv.f || 0)) * .2;
     if (Math.abs(tv.f - fT) < .002) tv.f = fT;
-    const on = (tv.k > .0005 || tv.f > .002 || (!calm && lowRes)) && tvInit();
+    const on = (tv.k > .0005 || tv.f > .002 || lowRes) && tvInit();
     document.documentElement.classList.toggle('tvon', !!on);
-    // every display frame: moving titles/videos around is nearly free; videos only re-upload on new frames
-    if (on) { tv.cv.classList.add('on'); tvFrame(now); }
+    document.documentElement.classList.toggle('tvlift', !!(on && editing));
+    // every display frame; but under a full-screen panel the last frame just stays (no work)
+    const frozen = !!document.querySelector('.ed');
+    if (on) { tv.cv.classList.add('on'); if (!frozen) tvFrame(now); }
     else if (tv.cv) tv.cv.classList.remove('on');
   } catch (err) {}
   requestAnimationFrame(tvLoop);
@@ -3913,9 +3919,14 @@ function tvFrame(now) {
 
 // touches: what you see at a point is really at tvUnbend(point), so re-send the event there
 const tvCaptured = new Map();
+const tvRawDown = new Map();
 function tvRedirect(e) {
+  if (e.type === 'pointerdown' && e.isTrusted) tvRawDown.set(e.pointerId, [e.clientX, e.clientY]);
   if (!e.isTrusted || !tv.cv || !tv.cv.classList.contains('on') || tv.k < .001) return;
+  if (rad && e.type !== 'click') return;
   if (e.target && e.target.closest && e.target.closest('.ed, .rlay, .rdim, .dbp, .kb, .xkb, .bar, .toast, #crt')) return;
+  if (document.documentElement.classList.contains('tvlift') && e.target.closest && e.target.closest('#list')) return;
+  if (focus && e.target.closest && e.target.closest('.win') === focus.o.el) return;
   const [nx, ny] = tvUnbend(e.clientX, e.clientY);
   e.stopImmediatePropagation(); e.preventDefault();
   let target;
