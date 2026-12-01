@@ -338,8 +338,7 @@
   /* the curved tube: one canvas over the main screen (under panels and menus), never takes touches */
   #tv { position: fixed; inset: 0; width: 100%; height: 100%; z-index: 140000; pointer-events: none; display: none; }
   #tv.on { display: block; }
-  /* while the tube is drawing, the real titles and videos stay put (still playing, still tappable) but aren't painted twice */
-  html.tvon #list, html.tvon .win { opacity: 0 !important; }
+
   .win { mix-blend-mode: var(--ub, normal); border-radius: var(--ur, 0); }
   .ed.uni { align-items: stretch; }
   .ed.uni .ed-foot { justify-content: center; }
@@ -2191,7 +2190,7 @@ function resetAll() {
 /* ================= self-update ================= */
 // Bump BUILD whenever the page changes. On launch / when the app comes back to the
 // foreground it checks the live copy (skipping every cache) and reloads if it's newer.
-const BUILD = '2026-12-01-190015';
+const BUILD = '2026-12-01-190830';
 async function checkForUpdate() {
   try {
     if (!/^https?:/.test(location.protocol)) return;
@@ -3005,7 +3004,10 @@ function applyLook(u = uni()) {
   if (before !== h.classList.contains('crt') + ':' + window.crtMargin && typeof wins !== 'undefined') for (const o of wins) if (!o.closed) apply(o, true);
   const tubeLook = k > 0 ? ` contrast(${(1 + .18 * k).toFixed(3)}) saturate(${(1 + .35 * k).toFixed(3)}) brightness(${(1 + .06 * k).toFixed(3)})` : '';
   const base = lookFilter(u);
-  r.setProperty('--uf', ((base === 'none' ? '' : base) + tubeLook).trim() || 'none');
+  const ufv = ((base === 'none' ? '' : base) + tubeLook).trim() || 'none';
+  r.setProperty('--uf', ufv);
+  window.tvFM = filterMatrix(ufv);
+  window.crtFringeNow = k > 0 ? .25 + .8 * k : 0;
   r.setProperty('--ub', u.blend);
   r.setProperty('--ur', u.corners + 'px');
 }
@@ -3696,12 +3698,13 @@ function tvInit() {
       for (const [a, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, a, v);
       return t; };
     tv.fboTex = tv.newTex(); tv.fbo = gl.createFramebuffer();
+    tv.scratch = tv.newTex();
     tv.listTex = tv.newTex(); tv.listCv = document.createElement('canvas'); tv.listX = tv.listCv.getContext('2d');
     // the × and resize corner, drawn once
     const glyph = draw => { const c = document.createElement('canvas'); c.width = c.height = 40; const x = c.getContext('2d'); x.strokeStyle = 'rgba(255,255,255,.8)'; x.lineWidth = 1; draw(x); const t = tv.newTex(); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, c); return t; };
     tv.xTex = glyph(x => { x.beginPath(); x.moveTo(15, 15); x.lineTo(25, 25); x.moveTo(25, 15); x.lineTo(15, 25); x.stroke(); });
     tv.rsTex = glyph(x => { x.beginPath(); x.moveTo(33.5, 21); x.lineTo(33.5, 33.5); x.lineTo(21, 33.5); x.stroke(); });
-    cv.addEventListener('webglcontextlost', e => { e.preventDefault(); tv.ok = null; cv.remove(); for (const o of wins) o.tvTex = null; });
+    cv.addEventListener('webglcontextlost', e => { e.preventDefault(); tv.ok = null; cv.remove(); for (const o of wins) { o.tvTex = null; o.tvFbo = null; o.tvW = o.tvH = 0; o.tvStamp = null; } });
     return tv.ok = true;
   } catch (err) { return tv.ok = false; }
 }
@@ -3712,7 +3715,7 @@ function tvListLayer(now, W, H, sc = 1) {
   const rows = items.filter(it => it.row && it.row.isConnected);
   const sig = scrollY + '|' + W + 'x' + H + '@' + sc.toFixed(3) + '|' + rows.map(it => it.row.className + (it.txt ? it.txt.textContent.length : 0)).join(',') + '|' + document.querySelectorAll('.aud').length;
   const auds = document.querySelectorAll('.aud canvas');
-  if (sig === tvListSig && !auds.length && now - tvListAt < 1000) return false;
+  if (sig === tvListSig && (!auds.length || now - tvListAt < 250) && now - tvListAt < 1000) return false;
   if (now - tvListAt < 80) return false;
   tvListSig = sig; tvListAt = now;
   const c = tv.listCv, x = tv.listX;
@@ -3722,7 +3725,7 @@ function tvListLayer(now, W, H, sc = 1) {
   x.setTransform(sc, 0, 0, sc, 0, 0);
   const first = rows[0] && rows[0].txt ? getComputedStyle(rows[0].txt) : null;
   const font = first ? `${first.fontWeight} ${first.fontSize} ${first.fontFamily}` : '300 14px Helvetica';
-  const fringe = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--crt-fringe')) || 0;
+  const fringe = window.crtFringeNow || 0;
   x.font = font; x.textBaseline = 'middle';
   for (const it of rows) {
     const r = it.row.getBoundingClientRect();
@@ -3780,7 +3783,7 @@ function tvFrame(now) {
   quad(0, 0, W, H, tv.listTex);
 
   const u = uni();
-  const fm = filterMatrix(getComputedStyle(document.documentElement).getPropertyValue('--uf'));
+  const fm = window.tvFM || filterMatrix('');
   const ws = wins.filter(o => !o.closed).sort((a, b) => (+a.el.style.zIndex || 0) - (+b.el.style.zIndex || 0));
   for (const o of ws) {
     const r = o.el.getBoundingClientRect();
@@ -3790,22 +3793,34 @@ function tvFrame(now) {
     if (!o.tvTex) o.tvTex = tv.newTex();
     gl.bindTexture(gl.TEXTURE_2D, o.tvTex);
     const c0 = src === o.v ? (o.ec || { x: 0, y: 0, w: 1, h: 1 }) : { x: 0, y: 0, w: 1, h: 1 };
-    // only send a frame when the video actually has a new one, and shrunk to the size it's shown at
-    // (a 4K frame never goes up whole: the crop is cut and scaled down on the way)
+    // only when the video has a new frame: it goes up through Safari's fast video path into ONE shared
+    // scratch texture, then is scaled down (cropped) on the GPU into this window's small texture.
+    // Nothing is read back to the CPU, and there's only ever one full-size frame in memory.
     const stamp = src === o.v ? o.v.currentTime : -1;
-    let c = c0;
+    const c = { x: 0, y: 0, w: 1, h: 1 };
     if (stamp < 0 || stamp !== o.tvStamp) {
       const sw = src === o.v ? o.v.videoWidth : src.width, shh = src === o.v ? o.v.videoHeight : src.height;
       const tw = Math.max(8, Math.min(Math.round(sw * c0.w), Math.ceil(r.width * sc))), th = Math.max(8, Math.min(Math.round(shh * c0.h), Math.ceil(r.height * sc)));
-      if (!o.tvSm) { o.tvSm = document.createElement('canvas'); o.tvSmX = o.tvSm.getContext('2d'); }
-      if (o.tvSm.width !== tw || o.tvSm.height !== th) { o.tvSm.width = tw; o.tvSm.height = th; }
-      try {
-        o.tvSmX.drawImage(src, c0.x * sw, c0.y * shh, c0.w * sw, c0.h * shh, 0, 0, tw, th);
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, o.tvSm);
-      } catch (err) { continue; }
+      gl.bindTexture(gl.TEXTURE_2D, tv.scratch);
+      try { gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src); } catch (err) { continue; }
+      if (!o.tvFbo) o.tvFbo = gl.createFramebuffer();
+      if (o.tvW !== tw || o.tvH !== th) {
+        gl.bindTexture(gl.TEXTURE_2D, o.tvTex); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, tw, th, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, o.tvFbo); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, o.tvTex, 0);
+        o.tvW = tw; o.tvH = th;
+      }
+      gl.bindFramebuffer(gl.FRAMEBUFFER, o.tvFbo);
+      gl.viewport(0, 0, tw, th);
+      gl.disable(gl.BLEND);
+      // draw the cropped scratch into the small texture (rows flipped so it reads top-down like a video upload)
+      gl.uniform2f(U.res, tw, th);
+      quad(0, th, tw, -th, tv.scratch, { uv: [c0.x, c0.y, c0.w, c0.h] });
+      gl.uniform2f(U.res, W, H);
+      gl.enable(gl.BLEND);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, tv.fbo);
+      gl.viewport(0, 0, LW, LH);
       o.tvStamp = stamp;
     }
-    c = { x: 0, y: 0, w: 1, h: 1 };      // already cropped
     // blend modes the GPU can do directly; the rest fall back to normal
     if (u.blend === 'screen') gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_COLOR);
     else if (u.blend === 'lighten' && tv.minmax) gl.blendEquation(tv.minmax.MAX_EXT);
