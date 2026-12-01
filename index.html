@@ -469,7 +469,7 @@
   html.crt #crt { display: block; }
   #crt > i { position: absolute; inset: 0; pointer-events: none; }
   /* scanlines */
-  #crt .scan { background: repeating-linear-gradient(to bottom, rgba(0,0,0,var(--crt-scan, .32)) 0 1px, transparent 1px 3px); }
+  #crt .scan { background: repeating-linear-gradient(to bottom, rgba(0,0,0,var(--crt-scan, .32)) 0 calc(var(--crt-period, 3px) * .42), transparent calc(var(--crt-period, 3px) * .42) var(--crt-period, 3px)); }
   /* phosphor grille: faint r/g/b columns */
   #crt .grille { opacity: var(--crt-grille, .75);
                  background: repeating-linear-gradient(to right, transparent 0 2px, rgba(0,0,0,.5) 2px 3px); }   /* darkening only: black stays black */
@@ -2191,7 +2191,7 @@ function resetAll() {
 /* ================= self-update ================= */
 // Bump BUILD whenever the page changes. On launch / when the app comes back to the
 // foreground it checks the live copy (skipping every cache) and reloads if it's newer.
-const BUILD = '2026-12-01-184700';
+const BUILD = '2026-12-01-190015';
 async function checkForUpdate() {
   try {
     if (!/^https?:/.test(location.protocol)) return;
@@ -2957,7 +2957,7 @@ function openPlayback(it) {
 
 
 /* ================= universal adjustments (per database, layered over each video's own edits) ================= */
-const UNI_DEF = { autoEnd: false, autoStart: false, cutStart: 0, cutEnd: 0, maxLen: 0, ratio: 0, mode: 'off', crt: 0, crtCurve: 50,
+const UNI_DEF = { autoEnd: false, autoStart: false, cutStart: 0, cutEnd: 0, maxLen: 0, ratio: 0, mode: 'off', crt: 0, crtCurve: 50, crtRes: 480,
                   look: 'none', bri: 100, con: 100, sat: 100, hue: 0, blend: 'normal', corners: 0 };
 const LOOKS = {
   none: '', mono: 'grayscale(1)', noir: 'grayscale(1) contrast(1.45) brightness(.9)',
@@ -2996,6 +2996,9 @@ function applyLook(u = uni()) {
     r.setProperty('--crt-edge', Math.round(40 + 160 * c) + 'px');
     r.setProperty('--crt-vig', (.25 + .6 * c).toFixed(3));
     r.setProperty('--crt-corner', (.15 + .5 * c).toFixed(3));
+    // one dark line per tube line: 240 lines on a 820px screen = a scanline every ~3.4px
+    const lines = u.crtRes === 'full' || !u.crtRes ? 0 : +u.crtRes;
+    r.setProperty('--crt-period', (lines && lines < innerHeight ? Math.max(2, innerHeight / lines) : 3).toFixed(2) + 'px');
   }
   // windows keep clear of the dark tube corners, more so the rounder the tube
   window.crtMargin = k > 0 ? Math.round(12 + 44 * c) : 0;
@@ -3232,6 +3235,8 @@ function openUniversal() {
   const crtS = slider('crt', 0, 100, '%'); row('crt tv', crtS, 'scanlines, phosphor grid & tube colour · 0 = off');
   const curveS = slider('crtCurve', 0, 100, '%'); row('tube curve', curveS, 'bends the whole screen like tube glass · taps follow the curve · panels stay flat');
   sls.push(crtS, curveS);
+  const resC = chips('crtRes', [['240', 240], ['360', 360], ['480', 480], ['720', 720], ['full', 'full']]);
+  row('tube resolution', resC, 'lines on the tube: lower = softer, more like a real tv, and faster');
   row('blend', chips('blend', ['normal', 'screen', 'lighten', 'difference', 'exclusion'].map(b => [b, b])), 'how overlapping videos mix');
   const rs = document.createElement('div'); rs.className = 'uni-reset'; rs.textContent = 'reset all';
   rs.addEventListener('click', () => {
@@ -3485,7 +3490,7 @@ function measure() {
   const crtK = typeof u.crt === 'string' ? ({ soft: 40, strong: 80 }[u.crt] || 0) : u.crt;
   if (crtK > 0) {
     const bent = crtBend() > 0;
-    uniRows.push({ name: 'crt tv · ' + crtK + '%' + (bent ? ' · bent ' + (u.crtCurve ?? 50) + '%' : ''),
+    uniRows.push({ name: 'crt tv · ' + crtK + '%' + (bent ? ' · bent ' + (u.crtCurve ?? 50) + '%' : '') + ' · ' + (u.crtRes === 'full' ? 'full res' : (u.crtRes || 480) + ' lines'),
       note: bent ? `the whole screen is repainted and bent once per frame (${rows.length} videos in it)` : 'one full-screen overlay + tube colour on each video',
       cost: .3 + crtK / 200 + (bent ? .9 + rows.length * .12 : rows.length * .05) });
   }
@@ -3703,16 +3708,18 @@ function tvInit() {
 
 // titles layer: only redrawn when something changed, and at most ~12 times a second
 let tvListSig = '', tvListAt = 0;
-function tvListLayer(now, W, H) {
+function tvListLayer(now, W, H, sc = 1) {
   const rows = items.filter(it => it.row && it.row.isConnected);
-  const sig = scrollY + '|' + W + 'x' + H + '|' + rows.map(it => it.row.className + (it.txt ? it.txt.textContent.length : 0)).join(',') + '|' + document.querySelectorAll('.aud').length;
+  const sig = scrollY + '|' + W + 'x' + H + '@' + sc.toFixed(3) + '|' + rows.map(it => it.row.className + (it.txt ? it.txt.textContent.length : 0)).join(',') + '|' + document.querySelectorAll('.aud').length;
   const auds = document.querySelectorAll('.aud canvas');
   if (sig === tvListSig && !auds.length && now - tvListAt < 1000) return false;
   if (now - tvListAt < 80) return false;
   tvListSig = sig; tvListAt = now;
   const c = tv.listCv, x = tv.listX;
-  if (c.width !== W || c.height !== H) { c.width = W; c.height = H; }
-  x.clearRect(0, 0, W, H);
+  const cw = Math.max(16, Math.round(W * sc)), chh = Math.max(16, Math.round(H * sc));
+  if (c.width !== cw || c.height !== chh) { c.width = cw; c.height = chh; }
+  x.setTransform(1, 0, 0, 1, 0, 0); x.clearRect(0, 0, cw, chh);
+  x.setTransform(sc, 0, 0, sc, 0, 0);
   const first = rows[0] && rows[0].txt ? getComputedStyle(rows[0].txt) : null;
   const font = first ? `${first.fontWeight} ${first.fontSize} ${first.fontFamily}` : '300 14px Helvetica';
   const fringe = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--crt-fringe')) || 0;
@@ -3740,16 +3747,19 @@ function tvListLayer(now, W, H) {
 
 function tvFrame(now) {
   const gl = tv.gl, U = tv.U;
-  const W = innerWidth, H = innerHeight;           // 1x: a CRT is soft anyway, and it's far less work
-  if (tv.cv.width !== W || tv.cv.height !== H) {
-    tv.cv.width = W; tv.cv.height = H;
-    gl.bindTexture(gl.TEXTURE_2D, tv.fboTex); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, W, H, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+  const W = innerWidth, H = innerHeight;           // layout units
+  // the tube's own resolution: everything is drawn at this many lines and softly scaled up
+  const u0 = uni(), lines = u0.crtRes === 'full' || !u0.crtRes ? H : Math.min(H, +u0.crtRes);
+  const sc = tv.sc = lines / H, LW = Math.max(16, Math.round(W * sc)), LH = Math.max(16, Math.round(H * sc));
+  if (tv.cv.width !== LW || tv.cv.height !== LH) {
+    tv.cv.width = LW; tv.cv.height = LH;
+    gl.bindTexture(gl.TEXTURE_2D, tv.fboTex); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, LW, LH, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
     gl.bindFramebuffer(gl.FRAMEBUFFER, tv.fbo); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tv.fboTex, 0);
     tvListSig = '';
   }
   // 1. compose the flat screen into the framebuffer
   gl.bindFramebuffer(gl.FRAMEBUFFER, tv.fbo);
-  gl.viewport(0, 0, W, H);
+  gl.viewport(0, 0, LW, LH);
   gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT);
   gl.useProgram(tv.blit);
   gl.uniform2f(U.res, W, H); gl.uniform1i(U.t, 0); gl.activeTexture(gl.TEXTURE0);
@@ -3766,7 +3776,7 @@ function tvFrame(now) {
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   };
   gl.bindTexture(gl.TEXTURE_2D, tv.listTex);
-  if (tvListLayer(now, W, H)) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, tv.listCv);
+  if (tvListLayer(now, W, H, sc)) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, tv.listCv);
   quad(0, 0, W, H, tv.listTex);
 
   const u = uni();
@@ -3779,10 +3789,23 @@ function tvFrame(now) {
     if (src === o.v && (o.v.readyState < 2 || !o.v.videoWidth)) continue;
     if (!o.tvTex) o.tvTex = tv.newTex();
     gl.bindTexture(gl.TEXTURE_2D, o.tvTex);
-    // only send a frame when the video actually has a new one
+    const c0 = src === o.v ? (o.ec || { x: 0, y: 0, w: 1, h: 1 }) : { x: 0, y: 0, w: 1, h: 1 };
+    // only send a frame when the video actually has a new one, and shrunk to the size it's shown at
+    // (a 4K frame never goes up whole: the crop is cut and scaled down on the way)
     const stamp = src === o.v ? o.v.currentTime : -1;
-    if (stamp < 0 || stamp !== o.tvStamp) { try { gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src); } catch (err) { continue; } o.tvStamp = stamp; }
-    const c = src === o.v ? (o.ec || { x: 0, y: 0, w: 1, h: 1 }) : { x: 0, y: 0, w: 1, h: 1 };
+    let c = c0;
+    if (stamp < 0 || stamp !== o.tvStamp) {
+      const sw = src === o.v ? o.v.videoWidth : src.width, shh = src === o.v ? o.v.videoHeight : src.height;
+      const tw = Math.max(8, Math.min(Math.round(sw * c0.w), Math.ceil(r.width * sc))), th = Math.max(8, Math.min(Math.round(shh * c0.h), Math.ceil(r.height * sc)));
+      if (!o.tvSm) { o.tvSm = document.createElement('canvas'); o.tvSmX = o.tvSm.getContext('2d'); }
+      if (o.tvSm.width !== tw || o.tvSm.height !== th) { o.tvSm.width = tw; o.tvSm.height = th; }
+      try {
+        o.tvSmX.drawImage(src, c0.x * sw, c0.y * shh, c0.w * sw, c0.h * shh, 0, 0, tw, th);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, o.tvSm);
+      } catch (err) { continue; }
+      o.tvStamp = stamp;
+    }
+    c = { x: 0, y: 0, w: 1, h: 1 };      // already cropped
     // blend modes the GPU can do directly; the rest fall back to normal
     if (u.blend === 'screen') gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_COLOR);
     else if (u.blend === 'lighten' && tv.minmax) gl.blendEquation(tv.minmax.MAX_EXT);
@@ -3799,7 +3822,7 @@ function tvFrame(now) {
   gl.disable(gl.BLEND);
   // 2. bend the whole screen once onto the visible canvas
   gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-  gl.viewport(0, 0, W, H);
+  gl.viewport(0, 0, LW, LH);
   gl.useProgram(tv.bend);
   gl.bindTexture(gl.TEXTURE_2D, tv.fboTex);
   gl.uniform1f(tv.Uk, tv.k);
@@ -3809,10 +3832,13 @@ function tvFrame(now) {
 (function tvLoop(now) {
   try {
     const calm = document.documentElement.classList.contains('calm') || !!document.querySelector('.ed');
+    const u0 = uni(), crtOn = (typeof u0.crt === 'string' ? ({ soft: 40, strong: 80 }[u0.crt] || 0) : u0.crt) > 0;
+    const lowRes = crtOn && u0.crtRes !== 'full' && +u0.crtRes < innerHeight;
     const target = calm ? 0 : crtBend();
     tv.k += (target - tv.k) * .2;
     if (Math.abs(tv.k - target) < .0005) tv.k = target;
-    const on = tv.k > .0005 && tvInit();
+    // the tube draws when curved, or when crt is on at a lowered resolution (flat but low-res and fast)
+    const on = (tv.k > .0005 || (!calm && lowRes)) && tvInit();
     document.documentElement.classList.toggle('tvon', !!on);
     if (on) {
       tv.cv.classList.add('on');
