@@ -791,7 +791,7 @@ addEventListener('pointerdown', e => { lastPtr.x = e.clientX; lastPtr.y = e.clie
 function openVideoPicker() { anchorClick(picker); }
 // a picker is up (from the tap until its change/cancel, or 15 minutes at most)
 let pickingSince = 0;
-const addBusy = () => (pickingSince && performance.now() - pickingSince < 9e5) ||
+const addBusy = () => shrinking || (pickingSince && performance.now() - pickingSince < 9e5) ||
   [...imports.values()].some(im => im.state === 'queued' || im.state === 'saving') || !!document.querySelector('.ed');
 function anchorClick(inp) {
   pickingSince = performance.now();
@@ -1227,6 +1227,48 @@ async function shrinkVideo(file, start, end, maxLong, rot, M, onProg) {
   }
   onProg && onProg(1);
   return muxMp4(tracks);
+}
+
+
+// ---- make the videos already in this list the upload size (one at a time, in the background) ----
+let shrinking = false;
+async function shrinkAll(maxP) {
+  if (shrinking) return;
+  shrinking = true;
+  const maxLong = maxP === 720 ? 1280 : 1920;
+  const names = curDb().items.map(e => e.name).filter(n => blobs.has(n));
+  let M; try { M = await loadMp4Box(); } catch (e) { shrinking = false; upStatus('couldn\'t load the converter', 1, { bad: true, hold: 5000 }); return; }
+  let done = 0, skipped = 0, failed = 0, before = 0, after = 0;
+  try {
+    const db = await idb();
+    for (let i = 0; i < names.length; i++) {
+      const name = names[i], b = blobs.get(name);
+      if (!b) continue;
+      const lab = `making ${maxP}p <i>${i + 1} of ${names.length} · ${esc(titleFor(name))}</i>`;
+      upStatus(lab, i / names.length);
+      try {
+        const blob = await (await fetch(b.src)).blob();
+        // small enough already? (only the header is read for this)
+        const D = await openMp4(blob, M);
+        const w = Math.round((D.vt.tkhd.width || 0) / 65536), h = Math.round((D.vt.tkhd.height || 0) / 65536);
+        if (Math.max(w, h) <= maxLong + 8) { skipped++; continue; }
+        const out = await shrinkVideo(blob, 0, 1e9, maxLong, 0, M, f => upStatus(lab, (i + f) / names.length));
+        await new Promise((res, rej) => {
+          const tx = db.transaction('videos', 'readwrite'), st = tx.objectStore('videos');
+          const g = st.get(name);
+          g.onsuccess = () => { const rec = g.result || { name, added: Date.now(), mod: b.mod }; rec.blob = out; rec.size = out.size; st.put(rec); };
+          tx.oncomplete = res; tx.onerror = () => rej(tx.error); tx.onabort = () => rej(tx.error);
+        });
+        // open windows keep the old copy until they're closed; everything new uses the smaller one
+        blobs.set(name, { src: URL.createObjectURL(out), size: out.size, mod: b.mod });
+        before += blob.size; after += out.size; done++;
+      } catch (e) { console.warn('shrink failed', name, e); failed++; }
+    }
+  } finally { shrinking = false; }
+  items = itemsFromDb();
+  const st = await storageLine();
+  upStatus(`${maxP}p: ${done} made smaller${done ? ` <i>${esc(fmtMB(before))} → ${esc(fmtMB(after))}</i>` : ''}${skipped ? ` · ${skipped} already small` : ''}${failed ? ` · ${failed} couldn't` : ''}${st ? ` <i>· ${st}</i>` : ''}`,
+    1, { bad: !!failed && !done, hold: 7000 });
 }
 
 // ---- upload editor: every new video opens in a preview with crop + length before it's added ----
@@ -3270,7 +3312,7 @@ function resetAll() {
 /* ================= self-update ================= */
 // Bump BUILD whenever the page changes. On launch / when the app comes back to the
 // foreground it checks the live copy (skipping every cache) and reloads if it's newer.
-const BUILD = '2026-12-10-195544';
+const BUILD = '2026-12-10-200409';
 async function checkForUpdate() {
   try {
     if (!/^https?:/.test(location.protocol)) return;
@@ -4316,6 +4358,20 @@ function openUniversal() {
   row('cut off start', chips('cutStart', [['off', 0], ['.5s', .5], ['1s', 1], ['2s', 2], ['3s', 3]]), 'shaves this off the start of every video');
   row('cut off end', chips('cutEnd', [['off', 0], ['.5s', .5], ['1s', 1], ['2s', 2], ['3s', 3], ['4s', 4], ['5s', 5]]), 'shaves this off the end of every video');
   row('size on upload', chips('upMax', [['full', 0], ['1080p', 1080], ['720p', 720]]), 'bigger videos (4K) are made this size when added · lighter to store & play · the sound is kept as it is');
+  const shrinkB = document.createElement('div'); shrinkB.className = 'uni-btn'; shrinkB.textContent = 'make the videos already here that size';
+  let armed = 0;
+  shrinkB.addEventListener('click', () => {
+    const p = u.upMax || 1080;
+    if (shrinking) return;
+    if (!armed || performance.now() - armed > 4000) {
+      armed = performance.now();
+      shrinkB.textContent = `tap again · re-encodes every big video in this list to ${p}p (replaces them, can't undo)`;
+      return;
+    }
+    armed = 0; shrinkB.textContent = 'working… (see the top line)';
+    shrinkAll(p).then(() => { shrinkB.textContent = 'make the videos already here that size'; });
+  });
+  row('', shrinkB, 'one at a time in the background · crops, trims & titles stay');
   row('cut on upload', slider('upCut', 0, 120, 's', .5), 'where the length starts in the upload editor · drag to any length · all the way left = the whole video');
   row('max length', chips('maxLen', [['off', 0], ['3s', 3], ['5s', 5], ['10s', 10], ['15s', 15], ['30s', 30]]), 'loops the first part');
   section('layout');

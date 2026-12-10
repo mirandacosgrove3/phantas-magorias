@@ -70,7 +70,7 @@ A thin line at the top says what's happening with every add: picked → editing 
 
 ## Size on upload (4K → 1080p)
 
-Saturn → length → "size on upload": full / 1080p (default) / 720p. When you add a video bigger than that (4K from an iPhone), the kept range is re-encoded smaller as H.264 on the iPad, with the sound copied untouched and the rotation kept. It decodes with WebCodecs where the iPad supports the codec; otherwise it plays the clip through once in the background (real time) and records the frames. The status line shows the progress and the size before → after. If it can't, it adds the video full size and says so.
+Saturn → length → "size on upload": full / 1080p (default) / 720p. When you add a video bigger than that (4K from an iPhone), the kept range is re-encoded smaller as H.264 on the iPad, with the sound copied untouched and the rotation kept. It decodes with WebCodecs where the iPad supports the codec; otherwise it plays the clip through once in the background (real time) and records the frames. The status line shows the progress and the size before → after. If it can't, it adds the video full size and says so. "make the videos already here that size" (tap twice to confirm) re-encodes every bigger video already in the list, one at a time in the background, keeping crops, trims and titles.
 
 ## Updates never interrupt adding
 
