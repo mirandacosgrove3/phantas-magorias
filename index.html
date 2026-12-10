@@ -729,7 +729,7 @@ function loadMp4Box() {
 // lossless length cut: keeps [start, start+len) of the first video + first audio track, copying the
 // encoded samples untouched (no re-encode). The cut starts on the keyframe at or before `start`.
 // Returns a Blob, or null if the file can't be cut (not mp4/mov, too short, odd structure).
-async function cutVideo(file, start, len, MP4Box) {
+async function cutVideo(file, start, len, MP4Box, rot = 0) {
   const mp4 = MP4Box.createFile(false);
   let ready = false, failed = false;
   mp4.onReady = () => { ready = true; };
@@ -754,7 +754,7 @@ async function cutVideo(file, start, len, MP4Box) {
   if (!vs || !vs.length) return null;
   const vts = vt.mdia.mdhd.timescale;
   const total = (vs[vs.length - 1].dts + vs[vs.length - 1].duration) / vts;
-  if (start < .05 && total <= start + len + .25) return null;         // nothing to cut
+  if (!rot && start < .05 && total <= start + len + .25) return null; // nothing to cut
 
   // video: from the last keyframe at/before start, through everything decoded before start+len
   // presentation time = cts minus the first frame's (what the original's edit list shows as 0)
@@ -787,6 +787,19 @@ async function cutVideo(file, start, len, MP4Box) {
   const mts = mp4.moov.mvhd.timescale || 1000;
   const matrix = m => [...m].map(x => u32(x));
   const IDENT = [0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x40000000];
+  // turning is lossless too: only the track's display matrix changes (players rotate on playback).
+  // x' = a·x + c·y + tx, y' = b·x + d·y + ty; a quarter turn clockwise on screen is x' = -y, y' = x.
+  const turn = (m, q, W, H) => {
+    q = ((q % 4) + 4) % 4;
+    if (!q) return m;
+    const f = v => v / 65536, [a, b, , c, d, , tx, ty] = [...m].map((v, i) => i === 2 || i === 5 || i === 8 ? v : f(v));
+    const R = [[1, 0, 0, 1], [0, 1, -1, 0], [-1, 0, 0, -1], [0, -1, 1, 0]][q];   // [ra, rb, rc, rd]
+    const A = R[0] * a + R[2] * b, B = R[1] * a + R[3] * b, C = R[0] * c + R[2] * d, D = R[1] * c + R[3] * d;
+    // keep the picture in the positive quadrant after turning
+    const xs = [0, W * A, H * C, W * A + H * C], ys = [0, W * B, H * D, W * B + H * D];
+    const T = v => Math.round(v * 65536) | 0;
+    return [T(A), T(B), 0, T(C), T(D), 0, T(-Math.min(...xs)), T(-Math.min(...ys)), 0x40000000];
+  };
 
   const ftyp = mp4.ftyp ? await raw(mp4.ftyp) : box('ftyp', enc('isom'), u32(512), enc('isomiso2mp41'));
   const prep = [];
@@ -805,7 +818,7 @@ async function cutVideo(file, start, len, MP4Box) {
       const th = T.t.tkhd;
       const tkhd = full('tkhd', 0, 3, u32(0), u32(0), u32(T.idx), u32(0), u32(T.movDur), u32(0), u32(0),
         u16(th.layer || 0), u16(th.alternate_group || 0), u16(T.video ? 0 : 0x100), u16(0),
-        matrix(th.matrix || IDENT), u32(th.width || 0), u32(th.height || 0));
+        matrix(T.video ? turn(th.matrix || IDENT, rot, (th.width || 0) / 65536, (th.height || 0) / 65536) : (th.matrix || IDENT)), u32(th.width || 0), u32(th.height || 0));
       const edts = box('edts', full('elst', 0, 0, u32(1), u32(T.movDur), u32(Math.max(0, minCts)), u16(1), u16(0)));
       const lang = T.t.mdia.mdhd.language || 0x55c4;
       const mdhd = full('mdhd', 0, 0, u32(0), u32(0), u32(ts), u32(mediaDur), u16(typeof lang === 'number' ? lang : 0x55c4), u16(0));
@@ -868,18 +881,18 @@ function openUploadEd(file, idx, total) {
       const crop = (c.w > 0.995 && c.h > 0.995) ? null : { ...c };
       let out = file, trim = null;
       const whole = !dur || (t.start < .05 && t.end > dur - .05);
-      if (!whole) {
-        trim = { start: +t.start.toFixed(2), end: +t.end.toFixed(2) };
+      if (!whole || rot) {
+        trim = whole ? null : { start: +t.start.toFixed(2), end: +t.end.toFixed(2) };
         try {
           const M = await loadMp4Box();
-          const b = await cutVideo(file, t.start, t.end - t.start, M);
+          const b = await cutVideo(file, whole ? 0 : t.start, whole ? 1e9 : t.end - t.start, M, rot);
           if (b) {
             out = new File([b], file.name, { type: 'video/mp4', lastModified: file.lastModified });
             const off = Math.max(0, t.start - b.t0), len = t.end - t.start;
             trim = off < .05 ? null : { start: +off.toFixed(2), end: +(off + len).toFixed(2) };
-            showToast(`kept ${fmtSec(+len.toFixed(1))} · saved ${fmtMB(file.size - b.size)}`);
-          }
-        } catch (e) { console.warn('cut failed, kept whole with a trim', e); }
+            if (!whole) showToast(`kept ${fmtSec(+len.toFixed(1))} · saved ${fmtMB(file.size - b.size)}`);
+          } else if (rot) showToast('couldn\'t turn this one · added as it was');
+        } catch (e) { console.warn('cut failed, kept whole with a trim', e); if (rot) showToast('couldn\'t turn this one · added as it was'); }
       }
       S.close(); finish({ file: out, crop, trim });
     });
@@ -891,7 +904,7 @@ function openUploadEd(file, idx, total) {
     }
 
     // stage: the video with a crop box on it
-    let c = { x: 0, y: 0, w: 1, h: 1 }, ratio = null, c0 = null;
+    let c = { x: 0, y: 0, w: 1, h: 1 }, ratio = null, c0 = null, rot = 0;
     const box = document.createElement('div'); box.className = 'ed-box';
     const cr = document.createElement('div'); cr.className = 'cr';
     cr.innerHTML = '<i class="g1"></i><i class="g2"></i><i class="g3"></i><i class="g4"></i>';
@@ -902,9 +915,13 @@ function openUploadEd(file, idx, total) {
     const fit = () => {
       if (!S.ed.isConnected) return removeEventListener('resize', fit);
       if (S.v.videoWidth) va = S.v.videoWidth / S.v.videoHeight;
+      if (rot % 2) va = 1 / va;                                      // the box is the turned picture
       const mw = innerWidth * .72, mh = S.stage.clientHeight * .78;
       bw = Math.min(mw, mh * va); bh = bw / va;
       box.style.width = bw + 'px'; box.style.height = bh + 'px';
+      const vw = rot % 2 ? bh : bw, vh = rot % 2 ? bw : bh;
+      Object.assign(S.v.style, { inset: 'auto', width: vw + 'px', height: vh + 'px', left: (bw - vw) / 2 + 'px', top: (bh - vh) / 2 + 'px',
+        transform: `rotate(${rot * 90}deg)`, transition: 'none' });
       drawC();
     };
     const q = () => ratio / va, MIN = .08;
@@ -938,6 +955,11 @@ function openUploadEd(file, idx, total) {
     presets.push(S.tool('free', el => setRatio(null, el)));
     [['1:1', 1], ['4:5', .8], ['16:9', 16 / 9], ['9:16', 9 / 16]].forEach(([l, r]) => presets.push(S.tool(l, el => setRatio(r, el))));
     presets[0].classList.add('sel');
+    S.tool('rotate ↻', () => {
+      rot = (rot + 1) % 4;
+      // a crop on the old orientation wouldn't mean much: back to the whole picture
+      setRatio(null, presets[0]); c = { x: 0, y: 0, w: 1, h: 1 }; fit();
+    });
 
     // length: the same timeline as the trim editor
     let dur = 0, t = { start: 0, end: 0 }, t0 = null, scrub = false;
@@ -996,7 +1018,7 @@ function openUploadEd(file, idx, total) {
       if (!t0.mid) seek(Math.min(Math.max(at, t.start), t.end));
     });
     ['pointerup', 'pointercancel'].forEach(k => S.ed.addEventListener(k, () => { scrub = false; }, true));
-    S.tool('full', () => { setRatio(null, presets[0]); c = { x: 0, y: 0, w: 1, h: 1 }; drawC(); if (dur) { t = { start: 0, end: dur }; drawT(); } });
+    S.tool('full', () => { setRatio(null, presets[0]); c = { x: 0, y: 0, w: 1, h: 1 }; if (rot) { rot = 0; fit(); } drawC(); if (dur) { t = { start: 0, end: dur }; drawT(); } });
   });
 }
 
@@ -2554,7 +2576,7 @@ function resetAll() {
 /* ================= self-update ================= */
 // Bump BUILD whenever the page changes. On launch / when the app comes back to the
 // foreground it checks the live copy (skipping every cache) and reloads if it's newer.
-const BUILD = '2026-12-10-184001';
+const BUILD = '2026-12-10-184928';
 async function checkForUpdate() {
   try {
     if (!/^https?:/.test(location.protocol)) return;

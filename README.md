@@ -54,7 +54,7 @@ The title list ends with a pink "complete session" line: it closes every video a
 
 ## Upload editor
 
-Every new video opens in a preview before it's added: drag the crop box (free / 1:1 / 4:5 / 16:9 / 9:16) and the two handles on the timeline (or slide the pink range) to pick the part to keep. "add" keeps it, "skip" drops it, "full" resets both. With several files there's a counter and "add the rest as is".
+Every new video opens in a preview before it's added: turn it with "rotate ↻" (quarter turns, lossless: only the display matrix changes), drag the crop box (free / 1:1 / 4:5 / 16:9 / 9:16) and the two handles on the timeline (or slide the pink range) to pick the part to keep. "add" keeps it, "skip" drops it, "full" resets both. With several files there's a counter and "add the rest as is".
 
 The length is cut for real before storing, so storage only holds what you kept: the encoded frames are copied untouched (no re-encode, no quality loss, sound and rotation kept), starting from the keyframe at or before your start; the few frames before your start are hidden with a trim. That's done by `mp4box.min.js` (mp4box.js, bundled), loaded only when a cut runs; .mp4 / .mov only, anything else is kept whole with a trim. The crop is saved as the video's crop.
 
