@@ -823,6 +823,16 @@ photoPicker.addEventListener('change', () => {
   if (files.length > 15) { showToast(`up to 15 at a time · using the first 15 of ${files.length}`); files = files.slice(0, 15); }
   makeBurst(files);
 });
+// the picker closed without handing anything over (Safari 16.4+ says so). When it was loading first, that's
+// iPadOS failing to prepare the video (often one that's still in iCloud, or a very long/large clip).
+picker.addEventListener('cancel', () => {
+  unstick();
+  upStatus('no videos came through · if the picker was loading, iPadOS couldn\'t prepare that video <i>(still in iCloud, or very large?)</i>', 1, { bad: true, hold: 8000 });
+});
+photoPicker.addEventListener('cancel', () => { unstick(); burstAdd = null; });
+// nothing in adding should fail silently: any error shows on the status line and clears stuck states
+addEventListener('error', e => { try { unstick(); upStatus(`something broke · <i>${esc((e.message || 'error').slice(0, 90))}</i>`, 1, { bad: true, hold: 8000 }); } catch (err) {} });
+addEventListener('unhandledrejection', e => { try { unstick(); const m = e.reason && (e.reason.message || e.reason.name) || String(e.reason); upStatus(`something broke · <i>${esc(String(m).slice(0, 90))}</i>`, 1, { bad: true, hold: 8000 }); } catch (err) {} });
 picker.addEventListener('change', () => {
   unstick();
   const files = [...picker.files]; picker.value = '';
@@ -1103,7 +1113,12 @@ function openUploadEd(file, idx, total) {
       t = { start: s0, end: u.upCut ? Math.min(dur, s0 + u.upCut) : dur };
       drawT();
     });
-    S.v.addEventListener('error', () => { S.close(); finish({ file, crop: null, trim: null }); });
+    S.v.addEventListener('error', () => {
+      upStatus(`this video won't play here · added as it is <i>${esc(file.name)}</i>`, 1, { bad: true, hold: 6000 });
+      S.close(); finish({ file, crop: null, trim: null });
+    });
+    setTimeout(() => { if (!done && !dur) upStatus(`still opening <i>${esc(file.name)} · ${esc(fmtMB(file.size))}</i>`, null); }, 3000);
+    S.v.addEventListener('loadedmetadata', () => upHide(), { once: true });
     requestAnimationFrame(fit);
     addEventListener('resize', fit);
     const tick = () => {
@@ -2990,7 +3005,7 @@ function resetAll() {
 /* ================= self-update ================= */
 // Bump BUILD whenever the page changes. On launch / when the app comes back to the
 // foreground it checks the live copy (skipping every cache) and reloads if it's newer.
-const BUILD = '2026-12-10-193635';
+const BUILD = '2026-12-10-194728';
 async function checkForUpdate() {
   try {
     if (!/^https?:/.test(location.protocol)) return;
