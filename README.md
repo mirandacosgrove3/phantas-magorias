@@ -59,3 +59,11 @@ Every new video opens in a preview before it's added: turn it with "rotate ↻" 
 The length is cut for real before storing, so storage only holds what you kept: the encoded frames are copied untouched (no re-encode, no quality loss, sound and rotation kept), starting from the keyframe at or before your start; the few frames before your start are hidden with a trim. That's done by `mp4box.min.js` (mp4box.js, bundled), loaded only when a cut runs; .mp4 / .mov only, anything else is kept whole with a trim. The crop is saved as the video's crop.
 
 Saturn → length → "cut on upload" (a slider, off up to 2:00) sets where the length starts in the editor; off = the whole video.
+
+## Bursts (photos → stop motion)
+
+Tapping to add (lock screen, empty list, long-press, the add buttons) shows two choices by your finger: **video** or **burst**. A burst takes up to 15 photos at a time and opens a preview: drag thumbnails to reorder, × to remove, + to add more; the speed slider goes from 25 fps down to 1.5 s a photo; transitions are cut / fade / flash / slide / zoom, plus bounce (plays back and forth); the frame can fit the first photo or be 1:1 / 4:5 / 9:16 / 16:9. "add" makes it into a real H.264 .mp4 on the iPad (WebCodecs, needs iPadOS 16.4+), at most 1280 px on the long side, repeated to at least ~2 s, and it's stored like any other video (titled "burst · N photos").
+
+## Upload status
+
+A thin line at the top says what's happening with every add: picked → editing → preparing → saving (with a progress line, estimated from how fast the last saves went) → "added ✓" with how much storage is used. When a save fails it says why in red (e.g. storage is full); a different video whose name is already taken gets its own name instead of silently counting as already added, and picking something that's already there says so.

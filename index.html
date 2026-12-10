@@ -89,7 +89,7 @@
     border-right: 1px solid rgba(255,255,255,.8);
     border-bottom: 1px solid rgba(255,255,255,.8);
   }
-  #pick { position: fixed; left: 0; top: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; z-index: -1; }
+  #pick, #pickp { position: fixed; left: 0; top: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; z-index: -1; }
 
   /* ---- rename mode ---- */
   .t.editing .etxt { color: #ff6fb5; }
@@ -310,6 +310,42 @@
   .ed-foot span { padding: 10px 14px; cursor: pointer; }
   .ed-foot .no { color: #ff3b4a; } .ed-foot .ok { color: #2ee6d2; }
   .ed.up .up-n { opacity: .5; margin-right: 6px; cursor: default; }
+  /* ---- upload status: one thin line at the bottom, so you always know what's happening ---- */
+  #upst { position: fixed; left: 50%; top: calc(16px + env(safe-area-inset-top)); transform: translate(-50%, -8px); z-index: 290000;
+          text-align: center; pointer-events: none; opacity: 0; transition: opacity .3s ease, transform .3s ease; min-width: 200px; }
+  #upst.on { opacity: 1; transform: translate(-50%, 0); }
+  #upst .tx { font: 100 13px "Helvetica Neue", Helvetica, Arial, sans-serif; letter-spacing: .03em; color: rgba(255,255,255,.82); white-space: nowrap; }
+  #upst .tx i { font-style: normal; color: rgba(255,255,255,.45); }
+  #upst .bar { height: 1.5px; margin: 7px auto 0; width: 180px; background: rgba(255,255,255,.12); border-radius: 1px; overflow: hidden; }
+  #upst .bar b { display: block; height: 100%; width: 0; background-size: 180px 100%; transition: width .25s linear; }
+  #upst .bar.spin b { width: 34% !important; animation: upspin 1.1s ease-in-out infinite; }
+  @keyframes upspin { 0% { transform: translateX(-100%); } 100% { transform: translateX(300%); } }
+  #upst.bad .tx { color: #ff6f7d; } #upst.bad .bar b { background: #ff3b4a !important; }
+  /* ---- add chooser: video or burst ---- */
+  #addch { position: fixed; inset: 0; z-index: 280000; }
+  #addch .row { position: absolute; display: flex; gap: 34px; transform: translate(-50%, -50%); }
+  #addch .ac { display: flex; flex-direction: column; align-items: center; gap: 7px; padding: 10px 8px; cursor: pointer;
+               opacity: 0; transform: translateY(6px) scale(.9); transition: opacity .28s ease, transform .34s cubic-bezier(.2,1.4,.4,1); }
+  #addch.on .ac { opacity: 1; transform: none; } #addch.on .ac + .ac { transition-delay: .06s; }
+  #addch.out .ac { opacity: 0; transform: scale(.92); transition: opacity .18s ease, transform .18s ease; }
+  #addch svg { width: 34px; height: 34px; fill: none; stroke: #fff; stroke-width: 1.1; stroke-linecap: round; stroke-linejoin: round; }
+  #addch .ac:active svg { stroke: #ff6fb5; }
+  #addch .ac span { font: 100 12px "Helvetica Neue", Helvetica, Arial, sans-serif; letter-spacing: .04em; color: rgba(255,255,255,.62); }
+  /* ---- burst editor ---- */
+  .ed.burst canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .bu-strip { display: flex; gap: 6px; padding: 10px 0 2px; max-width: 86vw; overflow-x: auto; position: relative; z-index: 2; touch-action: pan-x; }
+  .bu-th { position: relative; flex: none; height: 54px; width: 54px; border-radius: 4px; overflow: hidden; touch-action: none; cursor: grab;
+           box-shadow: 0 0 0 .5px rgba(255,255,255,.3); transition: transform .15s ease, box-shadow .15s ease; }
+  .bu-th img { width: 100%; height: 100%; object-fit: cover; pointer-events: none; display: block; }
+  .bu-th.lift { transform: scale(1.08); box-shadow: 0 0 0 1px #ff6fb5; z-index: 2; }
+  .bu-th.now { box-shadow: 0 0 0 1px rgba(255,255,255,.9); }
+  .bu-th b { position: absolute; right: 0; top: 0; width: 18px; height: 18px; line-height: 16px; text-align: center; font-weight: 300; font-size: 13px;
+             background: rgba(0,0,0,.55); color: #fff; border-bottom-left-radius: 4px; }
+  .bu-add { flex: none; width: 54px; height: 54px; display: grid; place-items: center; color: rgba(255,255,255,.55); font-size: 22px; font-weight: 100;
+            box-shadow: inset 0 0 0 .5px rgba(255,255,255,.3); border-radius: 4px; cursor: pointer; }
+  .bu-speed { display: flex; align-items: center; gap: 12px; width: min(520px, 80vw); position: relative; z-index: 2; padding-top: 8px; font-size: 13px; color: rgba(255,255,255,.55); }
+  .bu-speed .uni-sl { max-width: none; }
+  .ed-tools.sub { padding-top: 0; }
   .tl-wrap { width: min(720px, calc(100vw - 80px)); padding-top: 52px; }
   .tl { position: relative; height: 46px; touch-action: none; }
   .tl-track { position: absolute; inset: 0; box-shadow: inset 0 0 0 .5px rgba(255,255,255,.35); }
@@ -536,6 +572,7 @@
 <body>
 <div id="list"></div>
 <input id="pick" type="file" accept="video/*" multiple>
+<input id="pickp" type="file" accept="image/*" multiple>
 <div id="kb" aria-hidden="true"></div>
 
 <script>
@@ -679,9 +716,16 @@ async function saveFiles(files) {
     for (const f of files) imports.set(f.name, { size: f.size, state: 'queued' });
     importsChanged();
     // one at a time, so the video manager can show each one's progress
+    let k = 0, failed = 0, why = '';
     for (const f of files) {
       const im = imports.get(f.name); if (!im) continue;
       im.state = 'saving'; im.t0 = performance.now(); importsChanged();
+      k++;
+      const label = `saving${files.length > 1 ? ' ' + k + ' of ' + files.length : ''} <i>${esc(fmtMB(f.size))}</i>`;
+      const est = bytesPerMs ? f.size / bytesPerMs : f.size / 40000;     // ms, from the last saves (or a guess)
+      const base = (k - 1) / files.length;
+      upStatus(label, base);
+      const pt = setInterval(() => upStatus(label, base + Math.min(.95, (performance.now() - im.t0) / est) / files.length), 200);
       try {
         await new Promise((res, rej) => {
           const tx = db.transaction('videos', 'readwrite');
@@ -691,10 +735,23 @@ async function saveFiles(files) {
         im.state = 'stored'; im.t1 = performance.now();
         const rate = f.size / Math.max(1, im.t1 - im.t0);
         bytesPerMs = bytesPerMs ? bytesPerMs * .6 + rate * .4 : rate;
-      } catch (err) { im.state = 'failed'; }
+      } catch (err) {
+        im.state = 'failed'; failed++;
+        why = err && /quota/i.test(err.name + err.message) ? 'storage is full' : (err && err.name) || 'save error';
+        console.warn('save failed', f.name, err);
+      }
+      clearInterval(pt);
       importsChanged();
     }
-  } catch (err) { console.warn('could not store videos', err); for (const f of files) { const im = imports.get(f.name); if (im && im.state !== 'stored') im.state = 'failed'; } importsChanged(); }
+    const st = await storageLine();
+    if (failed) upStatus(`couldn't save ${failed} · ${why}${st ? ' <i>· ' + st + '</i>' : ''} · it plays until you close the app`, 1, { bad: true, hold: 9000 });
+    else upStatus(`added ${files.length} ✓${st ? ' <i>· ' + st + '</i>' : ''}`, 1, { hold: 2600 });
+  } catch (err) {
+    console.warn('could not store videos', err);
+    for (const f of files) { const im = imports.get(f.name); if (im && im.state !== 'stored') im.state = 'failed'; }
+    importsChanged();
+    upStatus(`couldn't open storage · ${esc((err && err.name) || 'error')} · videos play until you close the app`, 1, { bad: true, hold: 9000 });
+  }
 }
 async function loadStored() {
   try {
@@ -709,14 +766,80 @@ async function loadStored() {
 
 // iPadOS anchors its Photo Library / Take Video / Choose Files menu to the file input itself; a hidden
 // input gets a big placeholder circle. So the input is a real 1px dot that's moved to the last touch first.
+
+// ---- upload status: what's happening right now, with a progress line (and the reason, when something fails) ----
+const UP = { el: null, hideT: 0, n: 0 };
+function upStatus(text, frac, opts = {}) {
+  if (!UP.el) {
+    UP.el = document.createElement('div'); UP.el.id = 'upst';
+    UP.el.innerHTML = '<div class="tx"></div><div class="bar"><b></b></div>';
+    UP.el.querySelector('.bar b').style.backgroundImage = RAINBOW;
+    document.body.append(UP.el);
+  }
+  clearTimeout(UP.hideT);
+  UP.el.classList.toggle('bad', !!opts.bad);
+  UP.el.querySelector('.tx').innerHTML = text;
+  const bar = UP.el.querySelector('.bar'), b = bar.querySelector('b');
+  bar.style.display = opts.noBar ? 'none' : '';
+  bar.classList.toggle('spin', frac == null);
+  if (frac != null) b.style.width = Math.round(Math.max(0, Math.min(1, frac)) * 100) + '%';
+  void UP.el.offsetWidth; UP.el.classList.add('on');
+  if (opts.hold) UP.hideT = setTimeout(upHide, opts.hold);
+}
+function upHide() { if (UP.el) UP.el.classList.remove('on'); }
+const esc = t => String(t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+async function storageLine() {
+  try {
+    const e = await navigator.storage.estimate();
+    if (e && e.quota) return `${fmtMB(e.usage || 0)} of ${fmtMB(e.quota)} used`;
+  } catch (err) {}
+  return '';
+}
+
 const lastPtr = { x: innerWidth / 2, y: innerHeight / 2 };
 addEventListener('pointerdown', e => { lastPtr.x = e.clientX; lastPtr.y = e.clientY; }, true);
-function openPicker() {
-  picker.style.left = Math.round(lastPtr.x) + 'px';
-  picker.style.top = Math.round(lastPtr.y) + 'px';
-  picker.click();
+function openVideoPicker() { anchorClick(picker); }
+function anchorClick(inp) {
+  inp.style.left = Math.round(lastPtr.x) + 'px';
+  inp.style.top = Math.round(lastPtr.y) + 'px';
+  inp.click();
 }
-picker.addEventListener('change', () => { const files = [...picker.files]; picker.value = ''; importFiles(files); });
+// adding: two choices by the finger, a video or a burst of photos (each choice is a real tap, so the picker can open)
+let addCh = null;
+function openPicker() {
+  if (addCh) return;
+  const x = Math.min(Math.max(lastPtr.x, 90), innerWidth - 90), y = Math.min(Math.max(lastPtr.y, 70), innerHeight - 70);
+  const el = addCh = document.createElement('div'); el.id = 'addch';
+  el.innerHTML = `<div class="row" style="left:${x}px;top:${y}px">
+    <div class="ac" data-k="video"><svg viewBox="0 0 24 24">${ICONS.video}</svg><span>video</span></div>
+    <div class="ac" data-k="burst"><svg viewBox="0 0 24 24">${ICONS.burst}</svg><span>burst</span></div></div>`;
+  const close = () => { if (addCh !== el) return; addCh = null; el.classList.add('out'); setTimeout(() => el.remove(), 200); };
+  ['pointerdown', 'pointerup', 'click'].forEach(t => el.addEventListener(t, e => e.stopPropagation()));
+  el.addEventListener('click', e => {
+    const k = e.target.closest('.ac')?.dataset.k;
+    close();
+    if (k === 'video') openVideoPicker();
+    else if (k === 'burst') anchorClick(photoPicker);
+  });
+  document.body.append(el);
+  void el.offsetWidth; el.classList.add('on');
+}
+const photoPicker = document.getElementById('pickp');
+photoPicker.addEventListener('change', () => {
+  if (photoPicker.files.length) upStatus(`picked ${photoPicker.files.length} photo${photoPicker.files.length > 1 ? 's' : ''} · opening…`, null, { hold: 4000 });
+  let files = [...photoPicker.files].filter(f => /^image\//.test(f.type) || /\.(jpe?g|png|heic|heif|webp|gif)$/i.test(f.name));
+  photoPicker.value = '';
+  if (burstAdd) { const fn = burstAdd; burstAdd = null; fn(files); return; }
+  if (!files.length) return;
+  if (files.length > 15) { showToast(`up to 15 at a time · using the first 15 of ${files.length}`); files = files.slice(0, 15); }
+  makeBurst(files);
+});
+picker.addEventListener('change', () => {
+  const files = [...picker.files]; picker.value = '';
+  // shown right away, so a pick never seems to go nowhere (big videos can take a moment to open)
+  if (files.length) upStatus(`picked ${files.length} video${files.length > 1 ? 's' : ''} · opening…`, null);
+  importFiles(files);
+});
 // ---- cut on upload: new videos longer than the set length are cut down before they're stored ----
 let mp4boxP = null;
 function loadMp4Box() {
@@ -878,6 +1001,7 @@ function openUploadEd(file, idx, total) {
     no2.addEventListener('click', () => { S.close(); finish(null); });
     ok2.addEventListener('click', async () => {
       if (ok2.dataset.busy) return; ok2.dataset.busy = 1; ok2.textContent = 'adding…';
+      upStatus(total > 1 ? `preparing ${idx + 1} of ${total}…` : 'preparing…', null);
       const crop = (c.w > 0.995 && c.h > 0.995) ? null : { ...c };
       let out = file, trim = null;
       const whole = !dur || (t.start < .05 && t.end > dur - .05);
@@ -1022,21 +1146,294 @@ function openUploadEd(file, idx, total) {
   });
 }
 
-async function importFiles(files) {
-  if (!files.length) return;
+
+// ================= bursts: up to 15 photos made into a little stop-motion video =================
+// the preview and the finished video are drawn by the same function, so what you see is what you get.
+// the video is encoded on the device (WebCodecs, H.264) and stored like any other video.
+let burstAdd = null;
+const BURST_TR = ['cut', 'fade', 'flash', 'slide', 'zoom'];
+const BURST_MAX = 15, BURST_FPS = 30, BURST_LONG = 1280;
+const holdOf = v => .04 * Math.pow(1.5 / .04, v / 100);              // slider 0..100 → 0.04s..1.5s a photo
+const sliderOf = h => Math.round(Math.log(h / .04) / Math.log(1.5 / .04) * 100);
+const fmtHold = h => h < .5 ? `${Math.round(1 / h * 10) / 10} fps` : `${Math.round(h * 100) / 100}s each`;
+
+async function loadPhoto(f) {
+  const url = URL.createObjectURL(f);
+  const img = new Image(); img.decoding = 'async'; img.src = url;
+  try { await img.decode(); } catch (e) { URL.revokeObjectURL(url); return null; }
+  return { name: f.name, url, img, w: img.naturalWidth, h: img.naturalHeight };
+}
+
+// one frame at time t (seconds) of the loop
+function burstFrame(ctx, W, H, st, t) {
+  const ph = st.photos, n = ph.length;
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
+  if (!n) return 0;
+  const seq = st.bounce && n > 2 ? [...ph.keys(), ...[...ph.keys()].slice(1, -1).reverse()] : [...ph.keys()];
+  const L = seq.length, hold = st.hold, k = Math.floor(t / hold), p = t / hold - k;
+  const i = seq[((k % L) + L) % L], j = seq[(k + 1) % L];
+  const TR = .45, q0 = (p - (1 - TR)) / TR, q = q0 <= 0 ? 0 : q0 * q0 * (3 - 2 * q0);
+  const draw = (idx, a = 1, dx = 0, sc = 1) => {
+    const o = ph[idx], s = Math.max(W / o.w, H / o.h) * sc, w = o.w * s, h = o.h * s;
+    ctx.globalAlpha = a; ctx.drawImage(o.img, (W - w) / 2 + dx, (H - h) / 2, w, h); ctx.globalAlpha = 1;
+  };
+  const tr = n > 1 ? st.tr : 'cut';
+  if (tr === 'fade') { draw(i); if (q) draw(j, q); }
+  else if (tr === 'slide') { draw(i, 1, -q * W); if (q) draw(j, 1, (1 - q) * W); }
+  else if (tr === 'zoom') { draw(i, 1, 0, 1 + .12 * p); if (q) draw(j, q); }
+  else if (tr === 'flash') {
+    draw(i);
+    const d = Math.min(p, 1 - p), a = Math.max(0, 1 - d / .22);
+    if (a) { ctx.globalAlpha = a * a * .9; ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, W, H); ctx.globalAlpha = 1; }
+  } else draw(i);
+  return seq[(k % L + L) % L];
+}
+const burstLoop = st => (st.bounce && st.photos.length > 2 ? st.photos.length * 2 - 2 : st.photos.length) * st.hold;
+function burstSize(st) {
+  const r = st.ratio || (st.photos[0] ? st.photos[0].w / st.photos[0].h : 1);
+  let W = r >= 1 ? BURST_LONG : BURST_LONG * r, H = r >= 1 ? BURST_LONG / r : BURST_LONG;
+  return [Math.round(W / 2) * 2, Math.round(H / 2) * 2];
+}
+
+// ---- encode: canvas frames → H.264 → a plain .mp4 ----
+async function encodeBurst(st, onProg) {
+  if (typeof VideoEncoder === 'undefined') throw new Error('no-encoder');
+  const [W, H] = burstSize(st);
+  let cfg = null;
+  for (const codec of ['avc1.4d0028', 'avc1.42e028', 'avc1.640028', 'avc1.42e01f']) {
+    const c = { codec, width: W, height: H, bitrate: 6e6, framerate: BURST_FPS, latencyMode: 'realtime', avc: { format: 'avc' } };
+    try { if ((await VideoEncoder.isConfigSupported(c)).supported) { cfg = c; break; } } catch (e) {}
+  }
+  if (!cfg) throw new Error('no-codec');
+  const chunks = []; let desc = null, err = null;
+  const enc = new VideoEncoder({
+    output: (ch, md) => {
+      if (md && md.decoderConfig && md.decoderConfig.description && !desc) {
+        const d = md.decoderConfig.description; desc = new Uint8Array(d.buffer ? d.buffer.slice(d.byteOffset, d.byteOffset + d.byteLength) : d);
+      }
+      const b = new Uint8Array(ch.byteLength); ch.copyTo(b); chunks.push({ b, key: ch.type === 'key' });
+    },
+    error: e => { err = e; }
+  });
+  enc.configure(cfg);
+  const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+  const ctx = cv.getContext('2d');
+  // short loops are repeated so the video is at least ~2s (smoother looping in the app)
+  const loop = burstLoop(st), reps = Math.max(1, Math.ceil(2 / loop));
+  const N = Math.max(1, Math.round(loop * reps * BURST_FPS)), dt = 1e6 / BURST_FPS;
+  for (let f = 0; f < N; f++) {
+    if (err) throw err;
+    burstFrame(ctx, W, H, st, f / BURST_FPS);
+    const vf = new VideoFrame(cv, { timestamp: Math.round(f * dt), duration: Math.round(dt) });
+    enc.encode(vf, { keyFrame: f % BURST_FPS === 0 }); vf.close();
+    while (enc.encodeQueueSize > 6) await new Promise(r => setTimeout(r, 4));
+    if (f % 10 === 0) { onProg && onProg(f / N); await new Promise(r => setTimeout(r, 0)); }
+  }
+  await enc.flush(); enc.close();
+  if (err) throw err;
+  if (!desc || !chunks.length) throw new Error('no-output');
+  return muxH264(chunks, desc, W, H, BURST_FPS);
+}
+function muxH264(chunks, desc, W, H, fps) {
+  const enc = s => [...s].map(c => c.charCodeAt(0));
+  const u32 = n => [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255];
+  const u16 = n => [(n >> 8) & 255, n & 255];
+  const box = (type, ...parts) => { const body = parts.flat(Infinity); return [...u32(body.length + 8), ...enc(type), ...body]; };
+  const full = (type, v, fl, ...parts) => box(type, v, (fl >> 16) & 255, (fl >> 8) & 255, fl & 255, ...parts);
+  const TS = fps * 1000, D = 1000, n = chunks.length, dur = n * D, MTS = 1000, mdur = Math.round(n / fps * 1000);
+  const IDENT = [0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x40000000].map(u32);
+  const avc1 = box('avc1', [0, 0, 0, 0, 0, 0], u16(1), u16(0), u16(0), u32(0), u32(0), u32(0), u16(W), u16(H),
+    u32(0x480000), u32(0x480000), u32(0), u16(1), new Array(32).fill(0), u16(0x18), u16(0xffff), box('avcC', [...desc]));
+  const syncs = chunks.map((c, i) => c.key ? i + 1 : 0).filter(Boolean);
+  const ftyp = box('ftyp', enc('isom'), u32(512), enc('isomiso2avc1mp41'));
+  const moov = offs => box('moov',
+    full('mvhd', 0, 0, u32(0), u32(0), u32(MTS), u32(mdur), u32(0x10000), u16(0x100), u16(0), u32(0), u32(0), IDENT, u32(0), u32(0), u32(0), u32(0), u32(0), u32(0), u32(2)),
+    box('trak',
+      full('tkhd', 0, 3, u32(0), u32(0), u32(1), u32(0), u32(mdur), u32(0), u32(0), u16(0), u16(0), u16(0), u16(0), IDENT, u32(W * 65536), u32(H * 65536)),
+      box('mdia',
+        full('mdhd', 0, 0, u32(0), u32(0), u32(TS), u32(dur), u16(0x55c4), u16(0)),
+        full('hdlr', 0, 0, u32(0), enc('vide'), u32(0), u32(0), u32(0), enc('VideoHandler'), 0),
+        box('minf', full('vmhd', 0, 1, u16(0), u16(0), u16(0), u16(0)), box('dinf', full('dref', 0, 0, u32(1), full('url ', 0, 1))),
+          box('stbl', full('stsd', 0, 0, u32(1), avc1),
+            full('stts', 0, 0, u32(1), u32(n), u32(D)),
+            syncs.length < n ? full('stss', 0, 0, u32(syncs.length), syncs.map(u32)) : [],
+            full('stsc', 0, 0, u32(1), u32(1), u32(n), u32(1)),
+            full('stsz', 0, 0, u32(0), u32(n), chunks.map(c => u32(c.b.length))),
+            full('stco', 0, 0, u32(1), u32(offs)))))));
+  const head = ftyp.length + moov(0).length + 8, total = chunks.reduce((a, c) => a + c.b.length, 0);
+  return new Blob([new Uint8Array([...ftyp, ...moov(head), ...u32(total + 8), ...enc('mdat')]), ...chunks.map(c => c.b)], { type: 'video/mp4' });
+}
+
+// ---- the burst editor ----
+async function makeBurst(files) {
+  if (typeof lock !== 'undefined' && lock.on && !lock.preview) lockHide();
+  const photos = (await Promise.all(files.map(loadPhoto))).filter(Boolean);
+  if (!photos.length) { showToast('couldn\'t open those photos'); return; }
+  const r = await openBurstEd(photos);
+  photos.forEach(o => URL.revokeObjectURL(o.url));
+  if (!r) { if (typeof lock !== 'undefined' && !itemsFromDb().length && CONFIG.lock.mode !== 'off' && !isOwner()) lockShow(); return; }
+  await importFiles([r.file], { pre: true, title: r.title });
+}
+function openBurstEd(photos) {
+  return new Promise(resolve => {
+    closeRadial(true); dropFocus(); upHide();
+    edOpen = true;
+    const st = { photos, hold: .25, tr: 'cut', bounce: false, ratio: null };
+    const ed = document.createElement('div'); ed.className = 'ed up burst'; ed.style.zIndex = 270000;
+    const stage = document.createElement('div'); stage.className = 'ed-stage';
+    const box = document.createElement('div'); box.className = 'ed-box';
+    const cv = document.createElement('canvas'); box.append(cv); stage.append(box);
+    const strip = document.createElement('div'); strip.className = 'bu-strip';
+    const speed = document.createElement('div'); speed.className = 'bu-speed';
+    const tools = document.createElement('div'); tools.className = 'ed-tools';
+    const tools2 = document.createElement('div'); tools2.className = 'ed-tools sub';
+    const foot = document.createElement('div'); foot.className = 'ed-foot';
+    const no = document.createElement('span'); no.className = 'no'; no.textContent = 'skip';
+    const ok = document.createElement('span'); ok.className = 'ok'; ok.textContent = 'add';
+    foot.append(no, ok);
+    ed.append(stage, strip, speed, tools, tools2, foot);
+    document.body.append(ed);
+    void ed.offsetWidth; ed.classList.add('on');
+    ['pointerdown', 'click'].forEach(t => ed.addEventListener(t, e => e.stopPropagation()));
+    let done = false;
+    const close = r => {
+      if (done) return; done = true; edOpen = false; ed.classList.remove('on');
+      removeEventListener('resize', fit); setTimeout(() => ed.remove(), 240); resolve(r);
+    };
+
+    // preview
+    const ctx = cv.getContext('2d');
+    const fit = () => {
+      const [W, H] = burstSize(st), a = W / H;
+      const mw = innerWidth * .72, mh = stage.clientHeight * .86;
+      const bw = Math.min(mw, mh * a), bh = bw / a, dpr = Math.min(devicePixelRatio || 1, 2);
+      box.style.width = bw + 'px'; box.style.height = bh + 'px';
+      cv.width = Math.round(bw * dpr); cv.height = Math.round(bh * dpr);
+    };
+    let t0 = performance.now(), lastShown = -1;
+    const tick = now => {
+      if (done) return;
+      const t = (now - t0) / 1000;
+      const idx = burstFrame(ctx, cv.width, cv.height, st, t);
+      if (idx !== lastShown) { lastShown = idx; [...strip.querySelectorAll('.bu-th')].forEach((th, i) => th.classList.toggle('now', i === idx)); }
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(() => { fit(); requestAnimationFrame(tick); });
+    addEventListener('resize', fit);
+
+    // the strip: drag a photo to move it, × to take it out, + to add more (up to 15)
+    const drawStrip = () => {
+      strip.innerHTML = '';
+      st.photos.forEach((o, i) => {
+        const th = document.createElement('div'); th.className = 'bu-th';
+        const im = document.createElement('img'); im.src = o.url;
+        const x = document.createElement('b'); x.textContent = '×';
+        th.append(im, x); strip.append(th); th._o = o;
+        x.addEventListener('pointerdown', e => e.stopPropagation());
+        x.addEventListener('click', e => {
+          e.stopPropagation();
+          st.photos.splice(st.photos.indexOf(o), 1);
+          if (!st.photos.length) return close(null);
+          drawStrip(); fit();
+        });
+        th.addEventListener('pointerdown', e => {
+          e.preventDefault(); th.setPointerCapture(e.pointerId);
+          let moved = false; const sx = e.clientX;
+          const mv = ev => {
+            if (!moved && Math.abs(ev.clientX - sx) < 6) return;
+            moved = true; th.classList.add('lift');
+            const others = [...strip.querySelectorAll('.bu-th')].filter(n => n !== th);
+            let at = others.findIndex(n => { const r = n.getBoundingClientRect(); return ev.clientX < r.left + r.width / 2; });
+            if (at < 0) at = others.length;
+            const ref = others[at] || strip.querySelector('.bu-add');
+            if (th.nextSibling !== ref) strip.insertBefore(th, ref);
+          };
+          const up = () => {
+            th.removeEventListener('pointermove', mv); th.removeEventListener('pointerup', up); th.removeEventListener('pointercancel', up);
+            th.classList.remove('lift');
+            if (moved) st.photos = [...strip.querySelectorAll('.bu-th')].map(n => n._o);
+          };
+          th.addEventListener('pointermove', mv); th.addEventListener('pointerup', up); th.addEventListener('pointercancel', up);
+        });
+      });
+      if (st.photos.length < BURST_MAX) {
+        const add = document.createElement('div'); add.className = 'bu-add'; add.textContent = '+';
+        add.addEventListener('click', e => {
+          e.stopPropagation();
+          burstAdd = async fs => {
+            const room = BURST_MAX - st.photos.length;
+            if (fs.length > room) showToast(`up to 15 · added ${room} of ${fs.length}`);
+            const more = (await Promise.all(fs.slice(0, room).map(loadPhoto))).filter(Boolean);
+            photos.push(...more.filter(m => !photos.includes(m)));
+            st.photos.push(...more); drawStrip(); fit();
+          };
+          anchorClick(photoPicker);
+        });
+        strip.append(add);
+      }
+    };
+    drawStrip();
+
+    // speed
+    const sl = document.createElement('div'); sl.className = 'uni-sl';
+    const inp = document.createElement('input'); inp.type = 'range'; inp.min = 0; inp.max = 100; inp.value = sliderOf(st.hold);
+    const val = document.createElement('span'); val.style.width = '74px';
+    const lab = document.createElement('span'); lab.textContent = 'speed';
+    const show = () => { val.textContent = fmtHold(st.hold); };
+    inp.addEventListener('input', () => { st.hold = holdOf(+inp.value); show(); });
+    show(); sl.append(inp, val); speed.append(lab, sl);
+
+    // transitions + bounce, then the frame shape
+    const chip = (row, label, on, fn) => { const s = document.createElement('span'); s.textContent = label; if (on) s.classList.add('sel'); s.addEventListener('click', () => fn(s)); row.append(s); return s; };
+    const trs = BURST_TR.map(k => chip(tools, k, st.tr === k, el => { st.tr = k; trs.forEach(x => x.classList.toggle('sel', x === el)); }));
+    const sep = document.createElement('span'); sep.textContent = '·'; sep.style.cursor = 'default'; tools.append(sep);
+    chip(tools, 'bounce', false, el => { st.bounce = !st.bounce; el.classList.toggle('sel', st.bounce); });
+    const rs = [['fit', null], ['1:1', 1], ['4:5', .8], ['9:16', 9 / 16], ['16:9', 16 / 9]]
+      .map(([l, r]) => chip(tools2, l, st.ratio === r, el => { st.ratio = r; rs.forEach(x => x.classList.toggle('sel', x === el)); fit(); }));
+
+    no.addEventListener('click', () => close(null));
+    ok.addEventListener('click', async () => {
+      if (ok.dataset.busy) return; ok.dataset.busy = 1;
+      try {
+        const blob = await encodeBurst(st, f => { ok.textContent = `making ${Math.round(f * 100)}%`; upStatus(`making the burst <i>${st.photos.length} photos</i>`, f); });
+        const stamp = new Date(), pad = v => String(v).padStart(2, '0');
+        const name = `burst-${stamp.getFullYear()}${pad(stamp.getMonth() + 1)}${pad(stamp.getDate())}-${pad(stamp.getHours())}${pad(stamp.getMinutes())}${pad(stamp.getSeconds())}.mp4`;
+        const file = new File([blob], name, { type: 'video/mp4', lastModified: Date.now() });
+        close({ file, title: `burst · ${st.photos.length} photo${st.photos.length > 1 ? 's' : ''}` });
+      } catch (e) {
+        console.warn('burst failed', e);
+        ok.textContent = 'add'; delete ok.dataset.busy;
+        showToast(e && /no-encoder|no-codec/.test(e.message) ? 'this browser can\'t make videos · needs iPadOS 16.4 or newer' : 'couldn\'t make the burst · try again');
+      }
+    });
+  });
+}
+
+async function importFiles(files, opts = {}) {
+  if (!files.length) { upHide(); return; }
+  // a different video with a name that's already taken gets its own name (else it would silently count as "already added")
+  files = files.map(f => {
+    const b = blobs.get(f.name);
+    if (!b || b.size === f.size) return f;
+    const m = f.name.match(/^(.*?)(\.[^.]*)?$/); let i = 2, nm;
+    do nm = `${m[1]} (${i++})${m[2] || ''}`; while (blobs.has(nm));
+    return new File([f], nm, { type: f.type, lastModified: f.lastModified });
+  });
   const meta = new Map();
-  const news = files.filter(f => !blobs.has(f.name));
+  const news = opts.pre ? [] : files.filter(f => !blobs.has(f.name));
+  if (opts.pre && typeof lock !== 'undefined' && lock.on && !lock.preview) lockHide();
   if (news.length) {
     // the lock gives way first, so the editor isn't hidden behind it
     if (typeof lock !== 'undefined' && lock.on && !lock.preview) lockHide();
     const kept = [];
+    upStatus(`${news.length > 1 ? news.length + ' videos' : 'video'} · edit, then add`, null, { noBar: true, hold: 2500 });
     for (let i = 0; i < news.length; i++) {
       const r = await openUploadEd(news[i], i, news.length);
       if (r === 'all') { kept.push(...news.slice(i)); break; }
       if (r) { kept.push(r.file); meta.set(r.file.name, r); }
     }
     files = files.filter(f => blobs.has(f.name)).concat(kept);
-    if (!files.length) { if (typeof lock !== 'undefined' && !itemsFromDb().length && CONFIG.lock.mode !== 'off' && !isOwner()) lockShow(); return; }
+    if (!files.length) { upStatus('nothing added', 1, { noBar: true, hold: 1800 }); if (typeof lock !== 'undefined' && !itemsFromDb().length && CONFIG.lock.mode !== 'off' && !isOwner()) lockShow(); return; }
   }
   const fresh = [];
   let added = false;
@@ -1052,10 +1449,12 @@ async function importFiles(files) {
     if (addToDb(key)) added = true;
     const m = meta.get(f.name), e = m && curDb().items.find(x => x.name === key);
     if (e) { e.crop = m.crop; e.trim = m.trim; added = true; }
+    if (opts.title) { const e2 = curDb().items.find(x => x.name === key); if (e2 && !e2.title) { e2.title = opts.title; meta.set('_t', 1); added = true; } }
   }
   if (meta.size) saveDbs();
   if (added) { items = itemsFromDb(); render(); }
   if (fresh.length) saveFiles(fresh);
+  else upStatus(files.length > 1 ? 'those are already in your list' : 'that one\'s already in your list', 1, { noBar: true, hold: 2600 });
   importsChanged();
   scanAll();
   if (typeof lock !== 'undefined' && lock.on && !lock.preview) lockHide();
@@ -2576,7 +2975,7 @@ function resetAll() {
 /* ================= self-update ================= */
 // Bump BUILD whenever the page changes. On launch / when the app comes back to the
 // foreground it checks the live copy (skipping every cache) and reloads if it's newer.
-const BUILD = '2026-12-10-184928';
+const BUILD = '2026-12-10-192411';
 async function checkForUpdate() {
   try {
     if (!/^https?:/.test(location.protocol)) return;
@@ -2626,6 +3025,8 @@ render();
 /* ================= hold menu: bubbles around the finger ================= */
 // Hold a window: three bubbles pop out. Drag onto one and let go, or let go in the middle and tap one.
 const ICONS = {
+  video:  '<rect x="2.8" y="6.3" width="12.6" height="11.4" rx="2"/><path d="m15.4 10.4 5.4-3.1v9.4l-5.4-3.1z"/>',
+  burst:  '<rect x="8" y="8" width="12.8" height="10.2" rx="1.5"/><path d="M5.4 15.6V6.9a1.5 1.5 0 0 1 1.5-1.5h10.6"/><path d="M2.8 13V4.3a1.5 1.5 0 0 1 1.5-1.5h10.6"/><path d="m12.6 11 3.6 2.1-3.6 2.1z"/>',
   audio:  '<path d="M4 9.5h3l4.5-3.8v12.6L7 14.5H4z"/><path d="M15 9.4a3.6 3.6 0 0 1 0 5.2"/><path d="M17.4 7a7 7 0 0 1 0 10"/>',
   crop:   '<path d="M7 3v14h14"/><path d="M3 7h14v14"/>',
   trim:   '<circle cx="6.5" cy="6.5" r="2.6"/><circle cx="6.5" cy="17.5" r="2.6"/><path d="M8.6 8.1 20 17"/><path d="M8.6 15.9 20 7"/>',
