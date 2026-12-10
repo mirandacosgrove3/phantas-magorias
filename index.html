@@ -89,7 +89,7 @@
     border-right: 1px solid rgba(255,255,255,.8);
     border-bottom: 1px solid rgba(255,255,255,.8);
   }
-  #pick { display: none; }
+  #pick { position: fixed; left: 0; top: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; z-index: -1; }
 
   /* ---- rename mode ---- */
   .t.editing .etxt { color: #ff6fb5; }
@@ -574,7 +574,7 @@ function render() {
     const d = document.createElement('div');
     d.className = 't';
     d.textContent = 'tap to load videos';
-    d.onclick = () => picker.click();
+    d.onclick = () => openPicker();
     list.append(d);
     return;
   }
@@ -640,7 +640,7 @@ let lp = null, lpX = 0, lpY = 0;
 list.addEventListener('pointerdown', e => {
   if (e.target.closest('.t') || editing) return;
   lpX = e.clientX; lpY = e.clientY;
-  lp = setTimeout(() => { lp = null; picker.click(); }, 650);
+  lp = setTimeout(() => { lp = null; openPicker(); }, 650);
 });
 const cancelLp = e => {
   if (!lp) return;
@@ -702,6 +702,15 @@ async function loadStored() {
   } catch (err) { return []; }
 }
 
+// iPadOS anchors its Photo Library / Take Video / Choose Files menu to the file input itself; a hidden
+// input gets a big placeholder circle. So the input is a real 1px dot that's moved to the last touch first.
+const lastPtr = { x: innerWidth / 2, y: innerHeight / 2 };
+addEventListener('pointerdown', e => { lastPtr.x = e.clientX; lastPtr.y = e.clientY; }, true);
+function openPicker() {
+  picker.style.left = Math.round(lastPtr.x) + 'px';
+  picker.style.top = Math.round(lastPtr.y) + 'px';
+  picker.click();
+}
 picker.addEventListener('change', () => { const files = [...picker.files]; picker.value = ''; importFiles(files); });
 function importFiles(files) {
   if (!files.length) return;
@@ -1842,7 +1851,7 @@ function buildKb() {
   // the file picker needs a real click to open on iPad
   add.addEventListener('pointerdown', e => { e.stopPropagation(); add.classList.add('down'); });
   add.addEventListener('pointerup', () => add.classList.remove('down'));
-  add.addEventListener('click', e => { e.stopPropagation(); picker.click(); });
+  add.addEventListener('click', e => { e.stopPropagation(); openPicker(); });
   kb.append(dial, del, redo, heartBtn, capsBtn, extBtn);
   document.body.append(bar);
   buildXkb();
@@ -1948,7 +1957,7 @@ function buildXkb() {
   addK.addEventListener('pointerdown', e => { e.stopPropagation(); addK.classList.add('down'); });
   addK.addEventListener('pointerup', () => addK.classList.remove('down'));
   addK.addEventListener('pointerleave', () => addK.classList.remove('down'));
-  addK.addEventListener('click', e => { e.stopPropagation(); picker.click(); });   // file picker needs a real click
+  addK.addEventListener('click', e => { e.stopPropagation(); openPicker(); });   // file picker needs a real click
   const cancelK = document.createElement('div'); cancelK.className = 'xk icon cancel';
   cancelK.innerHTML = '<svg viewBox="0 0 24 24"><path d="M7 7l10 10M17 7L7 17"/></svg>';
   pressable(cancelK, () => finishEdit(false));
@@ -2240,7 +2249,7 @@ function resetAll() {
 /* ================= self-update ================= */
 // Bump BUILD whenever the page changes. On launch / when the app comes back to the
 // foreground it checks the live copy (skipping every cache) and reloads if it's newer.
-const BUILD = '2026-12-10-174509';
+const BUILD = '2026-12-10-175859';
 async function checkForUpdate() {
   try {
     if (!/^https?:/.test(location.protocol)) return;
@@ -3326,7 +3335,7 @@ function openUniversal() {
   const mAdd = document.createElement('span'); mAdd.textContent = '+ videos';
   const mVids = document.createElement('span'); mVids.textContent = 'manage videos';
   const mDbs = document.createElement('span'); mDbs.textContent = 'databases';
-  mAdd.addEventListener('click', () => picker.click());
+  mAdd.addEventListener('click', () => openPicker());
   mVids.addEventListener('click', () => { ok.click(); setTimeout(openVideos, 260); });
   mDbs.addEventListener('click', () => { ok.click(); setTimeout(toggleDbPanel, 260); });
   more.append(mAdd, mVids, mDbs);
@@ -3391,7 +3400,7 @@ function openVideos() {
   document.body.append(ed);
   void ed.offsetWidth; ed.classList.add('on');
   ['pointerdown', 'click'].forEach(t => ed.addEventListener(t, e => e.stopPropagation()));
-  add.addEventListener('click', () => picker.click());     // a real tap, so the picker opens on iPad
+  add.addEventListener('click', () => openPicker());     // a real tap, so the picker opens on iPad
 
   const meta = new Map();     // name -> { dur, w, h }
   const probe = [];           // read length/size of each video, one at a time
@@ -4096,7 +4105,6 @@ const lockWait = (ms, tk) => new Promise(r => setTimeout(() => r(tk === lock.tok
 // the phrases type in, flicker into place, hold, reverse-type, and collapse into a small rainbow line
 async function lockLoop() {
   const tk = ++lock.token;
-  const GL = 'abcdefghijklmnopqrstuvwxyz0123456789·/\\_';
   let i = 0;
   while (tk === lock.token) {
     const list = (CONFIG.lock.phrases || []).filter(Boolean);
@@ -4104,9 +4112,17 @@ async function lockLoop() {
     const pace = 100 / Math.max(30, CONFIG.lock.pace || 100);
     lock.line.style.width = '0px';
     for (let n = 1; n <= p.length; n++) {
-      const glitch = n < p.length && Math.random() < .35 ? GL[Math.random() * GL.length | 0] : '';
-      lock.txt.textContent = p.slice(0, n) + glitch;
-      if (!await lockWait(42 * pace, tk)) return;
+      // the letter just placed is in the next rainbow colour; once another lands it turns white
+      // (a space doesn't take the colour: the last visible letter keeps it until the next one lands)
+      const typed = p.slice(0, n), k = typed.search(/\S\s*$/);
+      const hue = (typed.slice(0, k + 1).replace(/\s/g, '').length - 1) * 30 % 360;
+      lock.txt.textContent = k > 0 ? typed.slice(0, k) : '';
+      const last = document.createElement('span');
+      last.textContent = k >= 0 ? typed.slice(k) : typed;
+      last.style.color = `hsl(${hue} 100% 66%)`;
+      last.style.textShadow = `0 0 8px hsl(${hue} 100% 60% / .5)`;
+      lock.txt.append(last);
+      if (!await lockWait(46 * pace, tk)) return;
     }
     lock.txt.textContent = p;
     if (!await lockWait(2600 * pace, tk)) return;
@@ -4150,49 +4166,38 @@ function lockCheck(startup) {
   if (m === 'empty' && !hasVideos) return lockShow();
 }
 
-// secret way in: the four corners, clockwise from top-left, inside 6 seconds. Nothing visible happens.
-function lockPointer(e) {
-  const W = innerWidth, H = innerHeight, R = Math.min(130, Math.min(W, H) * .16);
-  const pts = [[0, 0], [W, 0], [W, H], [0, H]];
-  const c = pts.findIndex(([x, y]) => Math.hypot(e.clientX - x, e.clientY - y) < R);
+// secret way in: three quick taps toward the bottom-right corner. That area is silent: it never opens the picker.
+const SECRET = { taps: [] };
+const inSecretZone = (x, y) => x > innerWidth * .7 && y > innerHeight * .7;
+function secretTap(x, y) {
   const now = performance.now();
-  if (c >= 0) {
-    e.stopPropagation(); e.preventDefault();
-    lock.cornerHit = true;
-    if (now - lock.cornerT > 6000) lock.corners = [];
-    if (!lock.corners.length) lock.cornerT = now;
-    if (c === lock.corners.length) lock.corners.push(c); else lock.corners = c === 0 ? [0] : [];
-    if (lock.corners.length === 4) {
-      lock.corners = [];
-      if (lock.preview) { lockHide(); return; }
-      try { localStorage.setItem(OWNER_KEY, '1'); } catch (err) {}
-      lockHide();
-    }
-    return;
+  SECRET.taps = SECRET.taps.filter(t => now - t < 900);
+  SECRET.taps.push(now);
+  if (SECRET.taps.length >= 3) { SECRET.taps = []; return true; }
+  return false;
+}
+function lockPointer(e) {
+  if (!inSecretZone(e.clientX, e.clientY)) { lock.cornerHit = false; SECRET.taps = []; return; }
+  e.stopPropagation(); e.preventDefault();
+  lock.cornerHit = true;
+  if (secretTap(e.clientX, e.clientY)) {
+    if (lock.preview) { lockHide(); return; }
+    try { localStorage.setItem(OWNER_KEY, '1'); } catch (err) {}
+    lockHide();
   }
-  lock.cornerHit = false;
-  lock.corners = [];
 }
 function lockClick(e) {
   if (lock.cornerHit) { lock.cornerHit = false; return; }
   if (!lock.on) return;
-  picker.click();
+  openPicker();
 }
-// the same four corners on the app's empty black space (never on titles, videos or menus) turn owner mode on/off,
-// so an iPad that already has videos can still become the owner's
-const appCorners = { seq: [], t: 0 };
+// the same triple-tap toward the bottom-right, on the app's empty black space (never on titles, videos or menus),
+// turns owner mode on/off, so an iPad that already has videos can still become the owner's
 addEventListener('pointerdown', e => {
   if (!e.isTrusted || lock.on || edOpen || rad || editing) return;
   if (e.target.closest && e.target.closest('.win, .t, .rlay, .rdim, .dbp, .kb, .xkb, .bar, .toast, .ed')) return;
-  const W = innerWidth, H = innerHeight, R = Math.min(130, Math.min(W, H) * .16);
-  const c = [[0, 0], [W, 0], [W, H], [0, H]].findIndex(([x, y]) => Math.hypot(e.clientX - x, e.clientY - y) < R);
-  const now = performance.now();
-  if (c < 0) { appCorners.seq = []; return; }
-  if (now - appCorners.t > 6000) appCorners.seq = [];
-  if (!appCorners.seq.length) appCorners.t = now;
-  if (c === appCorners.seq.length) appCorners.seq.push(c); else appCorners.seq = c === 0 ? [0] : [];
-  if (appCorners.seq.length === 4) {
-    appCorners.seq = [];
+  if (!inSecretZone(e.clientX, e.clientY)) { SECRET.taps = []; return; }
+  if (secretTap(e.clientX, e.clientY)) {
     const on = !isOwner();
     try { if (on) localStorage.setItem(OWNER_KEY, '1'); else localStorage.removeItem(OWNER_KEY); } catch (err) {}
     showToast(on ? 'owner mode · settings are at the bottom of saturn' : 'owner mode off');
@@ -4240,7 +4245,7 @@ function openOwner() {
   row('text size', slider(L, 'size', 60, 200, '%'), '100% = the same size as the titles');
   row('pace', slider(L, 'pace', 40, 220, '%'), 'how fast the phrases type and change');
   row('rainbow line', toggle(L, 'line'), 'the little line between phrases');
-  row('preview', btn('show the lock screen', () => { lockShow(true); }), 'leave it with the four corners, clockwise from top-left');
+  row('preview', btn('show the lock screen', () => { lockShow(true); }), 'leave it by triple-tapping toward the bottom-right');
 
   sec("everyone's app");
   const summary = document.createElement('small');
