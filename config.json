@@ -1,11 +1,10 @@
 {
   "lock": {
     "mode": "empty",
-    "phrases": ["upload a video to continue", "a video unlocks it", "bring something to watch"],
-    "size": 13,
+    "phrases": ["upload a video to continue", "upload a video for access", "upload a video to unlock"],
+    "size": 100,
     "pace": 100,
-    "line": true,
-    "airdrop": true
+    "line": true
   },
   "app": {}
 }

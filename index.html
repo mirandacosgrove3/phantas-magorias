@@ -510,7 +510,8 @@
   #lock .lock-visual { position: absolute; inset: 0; pointer-events: none; }        /* reserved for the visuals to come */
   #lock .lock-mid { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); text-align: center; white-space: nowrap; }
   #lock .lock-row { min-height: 1.4em; }
-  #lock .lock-txt { font: 300 var(--ls, 13px)/1.4 "Helvetica Neue", Helvetica, Arial, sans-serif; color: #fff; letter-spacing: .03em; }
+  #lock .lock-txt { font-family: "Helvetica Neue", Helvetica, Arial, sans-serif; font-weight: 100; -webkit-font-smoothing: antialiased;
+                    font-size: calc(clamp(10px, 1.75vw, 24px) * var(--lsc, 1)); line-height: 1.4; letter-spacing: .01em; color: #fff; }
   #lock .lock-caret { display: inline-block; width: 1px; height: 1em; margin-left: 3px; vertical-align: -.12em; background: rgba(255,255,255,.65);
                       animation: lockblink 1.05s steps(2) infinite; }
   @keyframes lockblink { 50% { opacity: 0; } }
@@ -521,12 +522,6 @@
   #lock.drop .lock-line { width: 90px !important; }
   #lock.out .lock-line { transition: width .9s cubic-bezier(.6,0,.2,1); }
   #lock.out .lock-caret { opacity: 0; }
-  #lock .lock-card { font: 300 var(--ls, 13px)/2 "Helvetica Neue", Helvetica, Arial, sans-serif; color: rgba(255,255,255,.75); }
-  #lock .lock-card div { opacity: 0; animation: lockcard .6s ease forwards; }
-  #lock .lock-card div:nth-child(2) { animation-delay: .5s; } #lock .lock-card div:nth-child(3) { animation-delay: 1s; }
-  #lock .lock-pick { color: #2ee6d2; padding-top: 6px; }
-  @keyframes lockcard { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
-  #lock.airdrop .lock-caret { display: none; }
   .own-ta, .own-in { background: transparent; color: #fff; border: 0; border-radius: 10px; box-shadow: inset 0 0 0 .5px rgba(255,255,255,.35);
                      font: 300 13.5px/1.5 "Helvetica Neue", Helvetica, Arial, sans-serif; padding: 8px 10px; width: 100%; max-width: 330px; resize: vertical; outline: none; }
   .own-in { font-size: 16px; }
@@ -2245,7 +2240,7 @@ function resetAll() {
 /* ================= self-update ================= */
 // Bump BUILD whenever the page changes. On launch / when the app comes back to the
 // foreground it checks the live copy (skipping every cache) and reloads if it's newer.
-const BUILD = '2026-12-10-173811';
+const BUILD = '2026-12-10-174509';
 async function checkForUpdate() {
   try {
     if (!/^https?:/.test(location.protocol)) return;
@@ -2286,9 +2281,8 @@ addEventListener('pageshow', e => { if (e.persisted) checkForUpdate(); });
   items = itemsFromDb();
   applyLook();
   render();
-  lockMenuFor();
   lockCheck(true);
-  loadConfig().then(() => { lockMenuFor(); if (!lock.on) lockCheck(false); });
+  loadConfig().then(() => { if (!lock.on) lockCheck(false); });
   setTimeout(scanAll, 2500);
 })();
 render();
@@ -4048,8 +4042,8 @@ for (const t of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'cl
    config.json in the repo is read by every visitor's app. The owner edits it from the owner panel and
    publishes it with a GitHub token that lives only on the owner's iPad. */
 const CONFIG_DEF = {
-  lock: { mode: 'empty', phrases: ['upload a video to continue', 'a video unlocks it', 'bring something to watch'],
-          size: 13, pace: 100, line: true, airdrop: true },
+  lock: { mode: 'empty', phrases: ['upload a video to continue', 'upload a video for access', 'upload a video to unlock'],
+          size: 100, pace: 100, line: true },
   app: {}
 };
 let CONFIG = JSON.parse(JSON.stringify(CONFIG_DEF));
@@ -4082,17 +4076,21 @@ function lockBuild() {
   if (lock.el) return;
   const el = lock.el = document.createElement('div'); el.id = 'lock';
   el.innerHTML = `<div class="lock-visual"></div>
-    <div class="lock-mid"><div class="lock-row"><span class="lock-txt"></span><i class="lock-caret"></i></div><div class="lock-line"></div><div class="lock-card"></div></div>`;
+    <div class="lock-mid"><div class="lock-row"><span class="lock-txt"></span><i class="lock-caret"></i></div><div class="lock-line"></div></div>`;
   document.body.append(el);
   lock.mid = el.querySelector('.lock-mid'); lock.txt = el.querySelector('.lock-txt');
-  lock.line = el.querySelector('.lock-line'); lock.card = el.querySelector('.lock-card');
+  lock.line = el.querySelector('.lock-line');
   lock.line.style.backgroundImage = RAINBOW;
   el.addEventListener('pointerdown', lockPointer, true);
   el.addEventListener('click', lockClick);
   for (const t of ['touchmove', 'contextmenu']) el.addEventListener(t, e => e.preventDefault(), { passive: false });
   lockApplyStyle();
 }
-function lockApplyStyle() { if (lock.el) lock.el.style.setProperty('--ls', (CONFIG.lock.size || 13) + 'px'); }
+function lockApplyStyle() {
+  // size is a % of the title size (older saves held px; those mean "same as titles")
+  const sz = CONFIG.lock.size; const pct = !sz || sz < 40 ? 100 : sz;
+  if (lock.el) lock.el.style.setProperty('--lsc', pct / 100);
+}
 const lockWait = (ms, tk) => new Promise(r => setTimeout(() => r(tk === lock.token), ms));
 
 // the phrases type in, flicker into place, hold, reverse-type, and collapse into a small rainbow line
@@ -4125,8 +4123,7 @@ async function lockLoop() {
 function lockShow(preview) {
   lockBuild();
   lock.preview = !!preview; lock.on = true;
-  lock.el.classList.remove('out', 'airdrop');
-  lock.card.innerHTML = '';
+  lock.el.classList.remove('out');
   lock.el.classList.add('on');
   void lock.el.offsetWidth; lock.el.classList.add('show');
   lockLoop();
@@ -4178,26 +4175,8 @@ function lockPointer(e) {
 }
 function lockClick(e) {
   if (lock.cornerHit) { lock.cornerHit = false; return; }
-  if (!lock.on || rad) return;
-  if (lock.el.classList.contains('airdrop')) {
-    // the airdrop guide: tap the "pick it" line to open the picker, anywhere else to go back
-    if (e.target.closest('.lock-pick')) picker.click();
-    else lockAirdrop(false);
-    return;
-  }
-  const r = lock.mid.getBoundingClientRect();
-  openRadial(LOCK_MENU, r.left + r.width / 2, r.top + r.height / 2, -1, {
-    tap: true, z: 270000,
-    run: k => { if (k === 'browse') picker.click(); else if (k === 'airdrop') lockAirdrop(true); }
-  });
-}
-function lockAirdrop(on) {
-  lock.el.classList.toggle('airdrop', on);
-  if (on) {
-    lock.token++;
-    lock.txt.textContent = ''; lock.line.style.width = '0px';
-    lock.card.innerHTML = `<div>send it with airdrop from your phone</div><div>it lands in photos, or files › downloads</div><div class="lock-pick">then tap here to pick it</div>`;
-  } else { lock.card.innerHTML = ''; lockLoop(); }
+  if (!lock.on) return;
+  picker.click();
 }
 // the same four corners on the app's empty black space (never on titles, videos or menus) turn owner mode on/off,
 // so an iPad that already has videos can still become the owner's
@@ -4219,9 +4198,6 @@ addEventListener('pointerdown', e => {
     showToast(on ? 'owner mode · settings are at the bottom of saturn' : 'owner mode off');
   }
 }, true);
-const LOCK_MENU = { turn: 'flip', rest: 60, core: 30, items: [{ k: 'browse', a: -128 }, { k: 'airdrop', a: -52 }], subs: [] };
-function lockMenuFor() { LOCK_MENU.items = CONFIG.lock.airdrop ? [{ k: 'browse', a: -128 }, { k: 'airdrop', a: -52 }] : [{ k: 'browse', a: -90 }]; }
-
 // drag a video in from Files / Photos (Split View), on the lock or anywhere in the app
 addEventListener('dragover', e => { if (e.dataTransfer && [...e.dataTransfer.types].includes('Files')) { e.preventDefault(); if (lock.on) lock.el.classList.add('drop'); } });
 addEventListener('dragleave', e => { if (lock.on && !e.relatedTarget) lock.el.classList.remove('drop'); });
@@ -4247,7 +4223,7 @@ function openOwner() {
   foot.append(done); ed.append(head, list, foot);
   document.body.append(ed); void ed.offsetWidth; ed.classList.add('on');
   ['pointerdown', 'click'].forEach(t => ed.addEventListener(t, e => e.stopPropagation()));
-  const changed = () => { saveDraft(); lockApplyStyle(); lockMenuFor(); };
+  const changed = () => { saveDraft(); lockApplyStyle(); };
   const sec = t => { const h = document.createElement('div'); h.className = 'uni-sec'; h.textContent = t; list.append(h); };
   const row = (label, ctl, note) => { const r = document.createElement('div'); r.className = 'uni-row'; const l = document.createElement('div'); l.className = 'uni-lab'; l.textContent = label; if (note) { const n = document.createElement('small'); n.textContent = note; l.append(n); } r.append(l, ctl); list.append(r); return r; };
   const chips = (obj, key, opts) => { const w = document.createElement('div'); w.className = 'uni-chips'; const els = opts.map(([lab, val]) => { const s = document.createElement('span'); s.textContent = lab; s.classList.toggle('sel', obj[key] === val); s.addEventListener('click', () => { obj[key] = val; els.forEach(x => x.classList.toggle('sel', x === s)); changed(); }); w.append(s); return s; }); return w; };
@@ -4260,10 +4236,10 @@ function openOwner() {
   const ta = document.createElement('textarea'); ta.className = 'own-ta'; ta.value = (L.phrases || []).join('\n'); ta.rows = 4;
   ta.addEventListener('input', () => { L.phrases = ta.value.split('\n').map(s => s.trim()).filter(Boolean); changed(); });
   row('phrases', ta, 'one per line, they take turns');
-  row('text size', slider(L, 'size', 9, 28, 'px'));
+  if (!L.size || L.size < 40) L.size = 100;
+  row('text size', slider(L, 'size', 60, 200, '%'), '100% = the same size as the titles');
   row('pace', slider(L, 'pace', 40, 220, '%'), 'how fast the phrases type and change');
   row('rainbow line', toggle(L, 'line'), 'the little line between phrases');
-  row('airdrop bubble', toggle(L, 'airdrop'), 'shows the airdrop guide next to browse');
   row('preview', btn('show the lock screen', () => { lockShow(true); }), 'leave it with the four corners, clockwise from top-left');
 
   sec("everyone's app");
