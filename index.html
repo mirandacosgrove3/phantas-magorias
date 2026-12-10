@@ -797,7 +797,15 @@ function anchorClick(inp) {
 // adding: two bubbles by the finger, a video or a burst of photos. It's a tap menu, so the choice runs
 // straight from the tap and the iPad lets the picker open.
 const ADD_MENU = { turn: 'rotate', items: [{ k: 'video', a: -135 }, { k: 'burst', a: -45 }], subs: [] };
+function unstick() {
+  // anything left half-open by a failed add (e.g. a picker cancelled, or Safari running out of memory)
+  // must never block the next one
+  if (edOpen && !document.querySelector('.ed')) edOpen = false;
+  if (burstAdd && !document.querySelector('.ed.burst')) burstAdd = null;
+  if (typeof rad !== 'undefined' && rad && !rad.lay.isConnected) rad = null;
+}
 function openPicker() {
+  unstick();
   if (typeof rad !== 'undefined' && rad) return;
   openRadial(ADD_MENU, lastPtr.x, lastPtr.y, null, {
     tap: true, z: 280000,
@@ -806,6 +814,7 @@ function openPicker() {
 }
 const photoPicker = document.getElementById('pickp');
 photoPicker.addEventListener('change', () => {
+  if (burstAdd && !document.querySelector('.ed.burst')) burstAdd = null;
   if (photoPicker.files.length) upStatus(`picked ${photoPicker.files.length} photo${photoPicker.files.length > 1 ? 's' : ''} · opening…`, null, { hold: 4000 });
   let files = [...photoPicker.files].filter(f => /^image\//.test(f.type) || /\.(jpe?g|png|heic|heif|webp|gif)$/i.test(f.name));
   photoPicker.value = '';
@@ -815,6 +824,7 @@ photoPicker.addEventListener('change', () => {
   makeBurst(files);
 });
 picker.addEventListener('change', () => {
+  unstick();
   const files = [...picker.files]; picker.value = '';
   // shown right away, so a pick never seems to go nowhere (big videos can take a moment to open)
   if (files.length) upStatus(`picked ${files.length} video${files.length > 1 ? 's' : ''} · opening…`, null);
@@ -1137,11 +1147,36 @@ const holdOf = v => .04 * Math.pow(1.5 / .04, v / 100);              // slider 0
 const sliderOf = h => Math.round(Math.log(h / .04) / Math.log(1.5 / .04) * 100);
 const fmtHold = h => h < .5 ? `${Math.round(1 / h * 10) / 10} fps` : `${Math.round(h * 100) / 100}s each`;
 
+// photos from a phone are 12–48 MP; held at full size, 15 of them run Safari out of memory (the page just
+// reloads). So each one is opened, shrunk right away (long side ≤ 2048, enough for any frame shape at 1280),
+// and the full-size image let go before the next one opens. The strip gets a tiny thumbnail.
+const PHOTO_LONG = 2048, THUMB = 120;
 async function loadPhoto(f) {
   const url = URL.createObjectURL(f);
   const img = new Image(); img.decoding = 'async'; img.src = url;
-  try { await img.decode(); } catch (e) { URL.revokeObjectURL(url); return null; }
-  return { name: f.name, url, img, w: img.naturalWidth, h: img.naturalHeight };
+  try { await img.decode(); } catch (e) { URL.revokeObjectURL(url); img.src = ''; return null; }
+  const w0 = img.naturalWidth, h0 = img.naturalHeight;
+  if (!w0 || !h0) { URL.revokeObjectURL(url); return null; }
+  const sc = Math.min(1, PHOTO_LONG / Math.max(w0, h0)), w = Math.round(w0 * sc), h = Math.round(h0 * sc);
+  const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
+  cv.getContext('2d').drawImage(img, 0, 0, w, h);
+  const ts = THUMB / Math.min(w, h), tc = document.createElement('canvas');
+  tc.width = Math.round(w * ts); tc.height = Math.round(h * ts);
+  tc.getContext('2d').drawImage(cv, 0, 0, tc.width, tc.height);
+  img.src = ''; URL.revokeObjectURL(url);
+  const tb = await new Promise(r => tc.toBlob(r, 'image/jpeg', .8));
+  return { name: f.name, url: tb ? URL.createObjectURL(tb) : '', img: cv, w, h };
+}
+async function loadPhotos(files) {
+  const out = [];
+  for (let i = 0; i < files.length; i++) {
+    upStatus(`opening photos <i>${i + 1} of ${files.length}</i>`, i / files.length);
+    const o = await loadPhoto(files[i]); if (o) out.push(o);
+    await new Promise(r => setTimeout(r, 0));
+  }
+  const bad = files.length - out.length;
+  if (bad) upStatus(`couldn't open ${bad} of ${files.length} photo${files.length > 1 ? 's' : ''}`, 1, { bad: true, hold: 4000 });
+  return out;
 }
 
 // one frame at time t (seconds) of the loop
@@ -1247,10 +1282,10 @@ function muxH264(chunks, desc, W, H, fps) {
 // ---- the burst editor ----
 async function makeBurst(files) {
   if (typeof lock !== 'undefined' && lock.on && !lock.preview) lockHide();
-  const photos = (await Promise.all(files.map(loadPhoto))).filter(Boolean);
-  if (!photos.length) { showToast('couldn\'t open those photos'); return; }
+  const photos = await loadPhotos(files);
+  if (!photos.length) { upStatus('couldn\'t open those photos · try fewer, or JPEG/HEIC from Photos', 1, { bad: true, hold: 6000 }); return; }
   const r = await openBurstEd(photos);
-  photos.forEach(o => URL.revokeObjectURL(o.url));
+  photos.forEach(o => { if (o.url) URL.revokeObjectURL(o.url); if (o.img.width) { o.img.width = o.img.height = 0; } });
   if (!r) { if (typeof lock !== 'undefined' && !itemsFromDb().length && CONFIG.lock.mode !== 'off' && !isOwner()) lockShow(); return; }
   await importFiles([r.file], { pre: true, title: r.title });
 }
@@ -1277,7 +1312,7 @@ function openBurstEd(photos) {
     ['pointerdown', 'click'].forEach(t => ed.addEventListener(t, e => e.stopPropagation()));
     let done = false;
     const close = r => {
-      if (done) return; done = true; edOpen = false; ed.classList.remove('on');
+      if (done) return; done = true; edOpen = false; ed.classList.remove('on'); burstAdd = null;
       removeEventListener('resize', fit); setTimeout(() => ed.remove(), 240); resolve(r);
     };
 
@@ -1343,7 +1378,7 @@ function openBurstEd(photos) {
           burstAdd = async fs => {
             const room = BURST_MAX - st.photos.length;
             if (fs.length > room) showToast(`up to 15 · added ${room} of ${fs.length}`);
-            const more = (await Promise.all(fs.slice(0, room).map(loadPhoto))).filter(Boolean);
+            const more = await loadPhotos(fs.slice(0, room)); upHide();
             photos.push(...more.filter(m => !photos.includes(m)));
             st.photos.push(...more); drawStrip(); fit();
           };
@@ -2955,7 +2990,7 @@ function resetAll() {
 /* ================= self-update ================= */
 // Bump BUILD whenever the page changes. On launch / when the app comes back to the
 // foreground it checks the live copy (skipping every cache) and reloads if it's newer.
-const BUILD = '2026-12-10-192856';
+const BUILD = '2026-12-10-193635';
 async function checkForUpdate() {
   try {
     if (!/^https?:/.test(location.protocol)) return;
