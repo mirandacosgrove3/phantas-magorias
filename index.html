@@ -1264,8 +1264,16 @@ async function shrinkAll(maxP, show = () => {}) {
           g.onsuccess = () => { const rec = g.result || { name, added: Date.now(), mod: b.mod }; rec.blob = out; rec.size = out.size; st.put(rec); };
           tx.oncomplete = res; tx.onerror = () => rej(tx.error); tx.onabort = () => rej(tx.error);
         });
-        // open windows keep the old copy until they're closed; everything new uses the smaller one
-        blobs.set(name, { src: URL.createObjectURL(out), size: out.size, mod: b.mod });
+        const src = URL.createObjectURL(out);
+        blobs.set(name, { src, size: out.size, mod: b.mod });
+        // open windows switch to the smaller copy right away, at the same moment in the clip
+        for (const o of wins) if (!o.closed && o.it.name === name) {
+          const t = o.v.currentTime, paused = o.v.paused;
+          o.it.src = src; o.v.src = src;
+          o.v.addEventListener('loadedmetadata', () => { try { o.v.currentTime = t; } catch (e) {} if (!paused) o.v.play().catch(() => {}); }, { once: true });
+        }
+        items = itemsFromDb();
+        setTimeout(() => URL.revokeObjectURL(b.src), 4000);
         before += blob.size; after += out.size; done++;
       } catch (e) { console.warn('shrink failed', name, e); failed++; }
     }
@@ -3317,7 +3325,7 @@ function resetAll() {
 /* ================= self-update ================= */
 // Bump BUILD whenever the page changes. On launch / when the app comes back to the
 // foreground it checks the live copy (skipping every cache) and reloads if it's newer.
-const BUILD = '2026-12-10-201436';
+const BUILD = '2026-12-10-201631';
 async function checkForUpdate() {
   try {
     if (!/^https?:/.test(location.protocol)) return;
