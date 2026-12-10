@@ -54,4 +54,4 @@ The title list ends with a pink "complete session" line: it closes every video a
 
 ## Cut on upload
 
-Saturn → length → "cut on upload" (off / 5 / 10 / 15 / 30 / 60 s). New videos longer than that are cut before they're stored, so they take less space and load lighter. The cut copies the original encoded frames (no re-encode, no quality loss), keeps the sound and rotation, and starts on the nearest keyframe. It's done by `mp4box.min.js` (mp4box.js, bundled), loaded only when a cut runs. Works for .mp4 / .mov; anything else is kept whole. As an owner setting ("use my current look") it applies to everyone.
+Saturn → length → "cut on upload": a slider, any length from 0.5s to 2:00 in half-second steps (all the way left = off). New videos longer than that are cut before they're stored, so they take less space and load lighter. The cut copies the original encoded frames (no re-encode, no quality loss), keeps the sound and rotation, and starts on the nearest keyframe. It's done by `mp4box.min.js` (mp4box.js, bundled), loaded only when a cut runs. Works for .mp4 / .mov; anything else is kept whole. As an owner setting ("use my current look") it applies to everyone.

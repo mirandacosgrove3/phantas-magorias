@@ -839,13 +839,14 @@ async function cutVideo(file, start, len, MP4Box) {
   return new Blob([head, ...parts], { type: 'video/mp4' });
 }
 
+const fmtSec = t => { if (t < 60) return t + 's'; const r = Math.round(t % 60 * 10) / 10; return `${Math.floor(t / 60)}:${r < 10 ? '0' : ''}${r}`; };
 const fmtMB = n => n >= 1e9 ? (n / 1e9).toFixed(1) + ' GB' : Math.max(.1, n / 1e6).toFixed(n < 1e7 ? 1 : 0) + ' MB';
 async function cutOnUpload(files) {
   const u = uni(), len = u.upCut;
   if (!len) return files;
   const todo = files.filter(f => !blobs.has(f.name));
   if (!todo.length) return files;
-  showToast(`cutting to ${len}s…`);
+  showToast(`cutting to ${fmtSec(len)}…`);
   let M; try { M = await loadMp4Box(); } catch (e) { showToast('couldn\'t load the cutter · kept full length'); return files; }
   let saved = 0, n = 0;
   const out = await Promise.all(files.map(async f => {
@@ -858,7 +859,7 @@ async function cutOnUpload(files) {
       return new File([b], f.name, { type: 'video/mp4', lastModified: f.lastModified });
     } catch (e) { console.warn('cut failed', f.name, e); return f; }
   }));
-  showToast(n ? `cut ${n} video${n > 1 ? 's' : ''} to ${len}s · saved ${fmtMB(saved)}` : `nothing longer than ${len}s`);
+  showToast(n ? `cut ${n} video${n > 1 ? 's' : ''} to ${fmtSec(len)} · saved ${fmtMB(saved)}` : `nothing longer than ${fmtSec(len)}`);
   return out;
 }
 async function importFiles(files) {
@@ -2399,7 +2400,7 @@ function resetAll() {
 /* ================= self-update ================= */
 // Bump BUILD whenever the page changes. On launch / when the app comes back to the
 // foreground it checks the live copy (skipping every cache) and reloads if it's newer.
-const BUILD = '2026-12-10-183209';
+const BUILD = '2026-12-10-183249';
 async function checkForUpdate() {
   try {
     if (!/^https?:/.test(location.protocol)) return;
@@ -3415,11 +3416,12 @@ function openUniversal() {
     w.sync = () => els.forEach((e, i) => e.classList.toggle('sel', u[key] === opts[i][1]));
     return w;
   };
-  const slider = (key, min, max, unit) => {
+  const slider = (key, min, max, unit, step) => {
     const w = document.createElement('div'); w.className = 'uni-sl';
     const inp = document.createElement('input'); inp.type = 'range'; inp.min = min; inp.max = max; inp.value = u[key];
+    if (step) inp.step = step;
     const val = document.createElement('span');
-    const show = () => { val.textContent = unit === '°' ? u[key] + '°' : u[key] + '%'; };
+    const show = () => { val.textContent = unit === 's' ? (u[key] ? fmtSec(u[key]) : 'off') : unit === '°' ? u[key] + '°' : u[key] + '%'; };
     inp.addEventListener('input', () => { u[key] = +inp.value; show(); live(); });
     inp.addEventListener('dblclick', () => { u[key] = UNI_DEF[key]; inp.value = u[key]; show(); live(); });
     w.sync = () => { inp.value = u[key]; show(); };
@@ -3434,7 +3436,7 @@ function openUniversal() {
   row('cut black starts', toggle('autoStart'));
   row('cut off start', chips('cutStart', [['off', 0], ['.5s', .5], ['1s', 1], ['2s', 2], ['3s', 3]]), 'shaves this off the start of every video');
   row('cut off end', chips('cutEnd', [['off', 0], ['.5s', .5], ['1s', 1], ['2s', 2], ['3s', 3], ['4s', 4], ['5s', 5]]), 'shaves this off the end of every video');
-  row('cut on upload', chips('upCut', [['off', 0], ['5s', 5], ['10s', 10], ['15s', 15], ['30s', 30], ['60s', 60]]), 'new videos are stored only this long (after the start shave) · saves space & keeps the app light · no quality loss, starts on the nearest keyframe');
+  row('cut on upload', slider('upCut', 0, 120, 's', .5), 'drag to any length · all the way left = off · new videos are stored only this long (after the start shave) · saves space & keeps the app light · no quality loss, starts on the nearest keyframe');
   row('max length', chips('maxLen', [['off', 0], ['3s', 3], ['5s', 5], ['10s', 10], ['15s', 15], ['30s', 30]]), 'loops the first part');
   section('layout');
   const tidy = document.createElement('div'); tidy.className = 'uni-btn'; tidy.textContent = 'tidy up now';
