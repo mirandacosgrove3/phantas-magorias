@@ -3402,7 +3402,7 @@ function resetAll() {
 /* ================= self-update ================= */
 // Bump BUILD whenever the page changes. On launch / when the app comes back to the
 // foreground it checks the live copy (skipping every cache) and reloads if it's newer.
-const BUILD = '2026-12-10-203121';
+const BUILD = '2026-12-10-203655';
 async function checkForUpdate() {
   try {
     if (!/^https?:/.test(location.protocol)) return;
@@ -3430,8 +3430,29 @@ try {
 document.addEventListener('visibilitychange', () => { if (!document.hidden) checkForUpdate(); });
 addEventListener('pageshow', e => { if (e.persisted) checkForUpdate(); });
 
+
+// ---- erase everything: every stored video, every list and its edits, every leftover store. Done right after
+// a reload, before anything opens storage, so nothing holds it open. Owner mode, token & lock settings stay.
+async function wipeIfAsked() {
+  let asked = false; try { asked = localStorage.getItem('phantas-wipe') === '1'; } catch (e) {}
+  if (!asked) return;
+  const before = await storageLine();
+  const del = name => new Promise(res => { const r = indexedDB.deleteDatabase(name); r.onsuccess = r.onerror = r.onblocked = () => res(); setTimeout(res, 10000); });
+  let names = ['phantas'];
+  try { names = [...new Set([...names, ...((await indexedDB.databases()) || []).map(d => d.name).filter(Boolean)])]; } catch (e) {
+    try { names.push(localStorage.getItem('phantas-idb'), localStorage.getItem('phantas-idb-from')); } catch (e2) {}
+  }
+  for (const n of names.filter(Boolean)) await del(n);
+  try { for (const k of await caches.keys()) await caches.delete(k); } catch (e) {}
+  for (const k of ['phantas-dbs', 'phantas-auto', 'phantas-idb', 'phantas-idb-from', 'phantas-wipe']) try { localStorage.removeItem(k); } catch (e) {}
+  IDB_NAME = 'phantas';
+  const after = await storageLine();
+  setTimeout(() => upStatus(`erased ✓ <i>${esc(before)} → ${esc(after)}</i>`, 1, { noBar: true, hold: 9000 }), 1200);
+}
+
 /* ================= boot ================= */
 (async () => {
+  await wipeIfAsked();
   const stored = await loadStored();
   for (const s of stored) blobs.set(s.name, { src: URL.createObjectURL(s.blob), size: s.size, mod: s.mod });
   if (!stored.length) {
@@ -4473,6 +4494,16 @@ function openUniversal() {
     armedC = 0; cleanB.textContent = 'working…';
     rebuildStorage((txt, f) => { if (cleanB.isConnected) cleanB.textContent = f != null && f < 1 ? `${txt} · ${Math.round(f * 100)}%` : txt; });
   });
+  const wipeB = document.createElement('div'); wipeB.className = 'uni-btn'; wipeB.textContent = 'erase everything'; wipeB.style.color = '#ff6f7d';
+  let armedW = 0;
+  wipeB.addEventListener('click', () => {
+    if (rebuilding || shrinking) return;
+    if (!armedW || performance.now() - armedW > 4000) { armedW = performance.now(); wipeB.textContent = 'tap again · deletes every video & list on this iPad, can\'t undo'; return; }
+    try { localStorage.setItem('phantas-wipe', '1'); } catch (e) {}
+    wipeB.textContent = 'erasing… (reloading)';
+    setTimeout(() => location.reload(), 300);
+  });
+  row('', wipeB, 'every stored video, every list and its edits · owner mode & lock settings stay · then you start fresh');
   row('', cleanB, 'keeps every video exactly as it is now (small copies & 4Ks not converted yet), throws away leftovers · fixes a bloated Safari storage · keep the app open until it reloads');
   row('cut on upload', slider('upCut', 0, 120, 's', .5), 'where the length starts in the upload editor · drag to any length · all the way left = the whole video');
   row('max length', chips('maxLen', [['off', 0], ['3s', 3], ['5s', 5], ['10s', 10], ['15s', 15], ['30s', 30]]), 'loops the first part');

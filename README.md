@@ -78,6 +78,10 @@ The app reloads itself when a newer version is published, but never while a pick
 
 Tip for long / 4K videos from Photos: in the picker, the options button lets you set Format from Automatic to Current, which skips iPadOS's own compression step (slow, and it can fail silently on long clips).
 
+## Erase everything
+
+Saturn → length → "erase everything" (tap twice, shown in red): reloads, then before anything opens storage deletes every stored video, every list and its edits, and every leftover store; owner mode, token and lock settings stay. The top line then shows the storage used before → after.
+
 ## Clean up storage
 
 Saturn → length → "clean up storage" (tap twice). Moves every stored video, exactly as it is now (converted small copies and 4Ks not converted yet), into a brand-new store one at a time, removing each from the old store as soon as it is safely copied (so it needs little free space). If it stops (full storage, closing the app) it says where and why, and tapping again carries on; until it finishes the app reads both stores, so nothing goes missing. At the end it deletes the old store and any leftovers (that is what makes Safari let go of space) and reloads.
