@@ -3402,7 +3402,7 @@ function resetAll() {
 /* ================= self-update ================= */
 // Bump BUILD whenever the page changes. On launch / when the app comes back to the
 // foreground it checks the live copy (skipping every cache) and reloads if it's newer.
-const BUILD = '2026-12-10-203655';
+const BUILD = '2026-12-10-212839';
 async function checkForUpdate() {
   try {
     if (!/^https?:/.test(location.protocol)) return;
@@ -4515,6 +4515,15 @@ function openUniversal() {
     setTimeout(() => { tidy.textContent = 'tidy up now'; tidy.classList.remove('done'); }, 1200);
   });
   row('arrange', tidy, 'sizes & lines up the open videos once, no cropping');
+  const shuf = document.createElement('div'); shuf.className = 'uni-btn'; shuf.textContent = 'shuffle';
+  shuf.addEventListener('click', () => {
+    // a new random order for the titles in this list (saved; tap again for another)
+    const db = curDb(), a = db.items;
+    for (let i = a.length - 1; i > 0; i--) { const j = Math.random() * (i + 1) | 0; [a[i], a[j]] = [a[j], a[i]]; }
+    saveDbs(); items = itemsFromDb(); render();
+    shuf.textContent = 'shuffled ✓'; setTimeout(() => { if (shuf.isConnected) shuf.textContent = 'shuffle'; }, 1200);
+  });
+  row('order', shuf, 'puts the videos in this list in a random order · tap again for another');
   const openAll = document.createElement('div'); openAll.className = 'uni-btn'; openAll.textContent = 'open all';
   openAll.addEventListener('click', () => {
     const todo = items.filter(it => !wins.some(o => o.it === it));
