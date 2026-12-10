@@ -52,6 +52,10 @@ Secret way in: three quick taps toward the bottom-right corner. That area never 
 config.json in this repo is read by every visitor's app on load. The owner panel edits it: when the lock shows (until their first video / every visit / never), phrases, text size (% of the title size), pace, rainbow line, a preview (leave it with the triple-tap), and "everyone's app": a starting look copied from the owner's current Saturn settings, which visitors keep until they change it. "Publish to everyone" writes config.json through the GitHub API with a fine-grained token (this repo only, Contents read & write) that's stored only on the owner's iPad. GitHub Pages serves the new file in about a minute.
 The title list ends with a pink "complete session" line: it closes every video and returns to the start screen, keeping all settings, edits and stored videos; adding a video unlocks again.
 
-## Cut on upload
+## Upload editor
 
-Saturn → length → "cut on upload": a slider, any length from 0.5s to 2:00 in half-second steps (all the way left = off). New videos longer than that are cut before they're stored, so they take less space and load lighter. The cut copies the original encoded frames (no re-encode, no quality loss), keeps the sound and rotation, and starts on the nearest keyframe. It's done by `mp4box.min.js` (mp4box.js, bundled), loaded only when a cut runs. Works for .mp4 / .mov; anything else is kept whole. As an owner setting ("use my current look") it applies to everyone.
+Every new video opens in a preview before it's added: drag the crop box (free / 1:1 / 4:5 / 16:9 / 9:16) and the two handles on the timeline (or slide the pink range) to pick the part to keep. "add" keeps it, "skip" drops it, "full" resets both. With several files there's a counter and "add the rest as is".
+
+The length is cut for real before storing, so storage only holds what you kept: the encoded frames are copied untouched (no re-encode, no quality loss, sound and rotation kept), starting from the keyframe at or before your start; the few frames before your start are hidden with a trim. That's done by `mp4box.min.js` (mp4box.js, bundled), loaded only when a cut runs; .mp4 / .mov only, anything else is kept whole with a trim. The crop is saved as the video's crop.
+
+Saturn → length → "cut on upload" (a slider, off up to 2:00) sets where the length starts in the editor; off = the whole video.

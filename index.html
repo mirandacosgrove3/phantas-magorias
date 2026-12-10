@@ -309,6 +309,7 @@
   .ed-foot { display: flex; gap: 64px; padding: 10px 0 calc(22px + env(safe-area-inset-bottom)); font-size: 15px; }
   .ed-foot span { padding: 10px 14px; cursor: pointer; }
   .ed-foot .no { color: #ff3b4a; } .ed-foot .ok { color: #2ee6d2; }
+  .ed.up .up-n { opacity: .5; margin-right: 6px; cursor: default; }
   .tl-wrap { width: min(720px, calc(100vw - 80px)); padding-top: 52px; }
   .tl { position: relative; height: 46px; touch-action: none; }
   .tl-track { position: absolute; inset: 0; box-shadow: inset 0 0 0 .5px rgba(255,255,255,.35); }
@@ -753,12 +754,14 @@ async function cutVideo(file, start, len, MP4Box) {
   if (!vs || !vs.length) return null;
   const vts = vt.mdia.mdhd.timescale;
   const total = (vs[vs.length - 1].dts + vs[vs.length - 1].duration) / vts;
-  if (total <= start + len + .25) return null;                       // already short enough
+  if (start < .05 && total <= start + len + .25) return null;         // nothing to cut
 
   // video: from the last keyframe at/before start, through everything decoded before start+len
+  // presentation time = cts minus the first frame's (what the original's edit list shows as 0)
+  const sh = Math.min(...vs.slice(0, 16).map(x => x.cts));
   let i0 = 0;
-  for (let i = 0; i < vs.length; i++) { if (vs[i].cts / vts > start + .001) break; if (vs[i].is_sync) i0 = i; }
-  const t0 = vs[i0].dts / vts, t1 = t0 + len;
+  for (let i = 0; i < vs.length; i++) { if ((vs[i].cts - sh) / vts > start + .001) break; if (vs[i].is_sync) i0 = i; }
+  const t0 = vs[i0].dts / vts, t1 = Math.max(start, t0) + len;   // ends where asked, even when it starts a bit early
   let i1 = i0;
   while (i1 < vs.length && vs[i1].dts / vts < t1) i1++;
   const vk = vs.slice(i0, i1);
@@ -836,35 +839,183 @@ async function cutVideo(file, start, len, MP4Box) {
   }
   const mdatLen = pos - ftyp.length - moovLen;
   const head = new Uint8Array([...ftyp, ...moovWith(offsArr), ...u32(1), ...enc('mdat'), ...u64(mdatLen)]);
-  return new Blob([head, ...parts], { type: 'video/mp4' });
+  const out = new Blob([head, ...parts], { type: 'video/mp4' });
+  out.t0 = (vs[i0].cts - sh) / vts;                                       // where it really starts (a keyframe)
+  return out;
 }
 
 const fmtSec = t => { if (t < 60) return t + 's'; const r = Math.round(t % 60 * 10) / 10; return `${Math.floor(t / 60)}:${r < 10 ? '0' : ''}${r}`; };
 const fmtMB = n => n >= 1e9 ? (n / 1e9).toFixed(1) + ' GB' : Math.max(.1, n / 1e6).toFixed(n < 1e7 ? 1 : 0) + ' MB';
-async function cutOnUpload(files) {
-  const u = uni(), len = u.upCut;
-  if (!len) return files;
-  const todo = files.filter(f => !blobs.has(f.name));
-  if (!todo.length) return files;
-  showToast(`cutting to ${fmtSec(len)}…`);
-  let M; try { M = await loadMp4Box(); } catch (e) { showToast('couldn\'t load the cutter · kept full length'); return files; }
-  let saved = 0, n = 0;
-  const out = await Promise.all(files.map(async f => {
-    if (!todo.includes(f)) return f;
-    try {
-      // keeps the start-shave too, so "cut off start" still has something to shave
-      const b = await cutVideo(f, 0, (u.cutStart || 0) + len, M);
-      if (!b) return f;
-      saved += f.size - b.size; n++;
-      return new File([b], f.name, { type: 'video/mp4', lastModified: f.lastModified });
-    } catch (e) { console.warn('cut failed', f.name, e); return f; }
-  }));
-  showToast(n ? `cut ${n} video${n > 1 ? 's' : ''} to ${fmtSec(len)} · saved ${fmtMB(saved)}` : `nothing longer than ${fmtSec(len)}`);
-  return out;
+
+// ---- upload editor: every new video opens in a preview with crop + length before it's added ----
+// the length is cut for real (lossless, from the keyframe at/before the start), so storage only holds
+// what you keep; the crop is kept as the video's crop setting.
+function openUploadEd(file, idx, total) {
+  return new Promise(resolve => {
+    const src = URL.createObjectURL(file);
+    let done = false;
+    const S = edShell({ src }, () => {});
+    S.ed.classList.add('up'); S.ed.style.zIndex = 270000;
+    const [no, ok] = S.ed.querySelectorAll('.ed-foot span');
+    no.textContent = 'skip'; ok.textContent = 'add';
+    const finish = r => { if (done) return; done = true; setTimeout(() => URL.revokeObjectURL(src), 400); resolve(r); };
+    // replace the shell's buttons so we decide what happens
+    const no2 = no.cloneNode(true), ok2 = ok.cloneNode(true);
+    no.replaceWith(no2); ok.replaceWith(ok2);
+    no2.addEventListener('click', () => { S.close(); finish(null); });
+    ok2.addEventListener('click', async () => {
+      if (ok2.dataset.busy) return; ok2.dataset.busy = 1; ok2.textContent = 'adding…';
+      const crop = (c.w > 0.995 && c.h > 0.995) ? null : { ...c };
+      let out = file, trim = null;
+      const whole = !dur || (t.start < .05 && t.end > dur - .05);
+      if (!whole) {
+        trim = { start: +t.start.toFixed(2), end: +t.end.toFixed(2) };
+        try {
+          const M = await loadMp4Box();
+          const b = await cutVideo(file, t.start, t.end - t.start, M);
+          if (b) {
+            out = new File([b], file.name, { type: 'video/mp4', lastModified: file.lastModified });
+            const off = Math.max(0, t.start - b.t0), len = t.end - t.start;
+            trim = off < .05 ? null : { start: +off.toFixed(2), end: +(off + len).toFixed(2) };
+            showToast(`kept ${fmtSec(+len.toFixed(1))} · saved ${fmtMB(file.size - b.size)}`);
+          }
+        } catch (e) { console.warn('cut failed, kept whole with a trim', e); }
+      }
+      S.close(); finish({ file: out, crop, trim });
+    });
+    // more than one: a counter and "add the rest as they are"
+    if (total > 1) {
+      const n = document.createElement('span'); n.className = 'up-n'; n.textContent = `${idx + 1} / ${total}`;
+      S.tools.append(n);
+      S.tool('add the rest as is', () => { S.close(); finish('all'); });
+    }
+
+    // stage: the video with a crop box on it
+    let c = { x: 0, y: 0, w: 1, h: 1 }, ratio = null, c0 = null;
+    const box = document.createElement('div'); box.className = 'ed-box';
+    const cr = document.createElement('div'); cr.className = 'cr';
+    cr.innerHTML = '<i class="g1"></i><i class="g2"></i><i class="g3"></i><i class="g4"></i>';
+    const hs = ['tl', 'tr', 'bl', 'br'].map(k => { const h = document.createElement('div'); h.className = 'ch k-' + k; h.dataset.k = k; cr.append(h); return h; });
+    box.append(S.v, cr); S.stage.append(box);
+    let bw = 0, bh = 0, va = 16 / 9;
+    const drawC = () => Object.assign(cr.style, { left: c.x * bw + 'px', top: c.y * bh + 'px', width: c.w * bw + 'px', height: c.h * bh + 'px' });
+    const fit = () => {
+      if (!S.ed.isConnected) return removeEventListener('resize', fit);
+      if (S.v.videoWidth) va = S.v.videoWidth / S.v.videoHeight;
+      const mw = innerWidth * .72, mh = S.stage.clientHeight * .78;
+      bw = Math.min(mw, mh * va); bh = bw / va;
+      box.style.width = bw + 'px'; box.style.height = bh + 'px';
+      drawC();
+    };
+    const q = () => ratio / va, MIN = .08;
+    drag(cr, (dx, dy) => {
+      c.x = Math.min(Math.max(c0.x + dx / bw, 0), 1 - c.w);
+      c.y = Math.min(Math.max(c0.y + dy / bh, 0), 1 - c.h); drawC();
+    }, () => { c0 = { ...c }; });
+    hs.forEach(h => drag(h, (dx, dy) => {
+      const k = h.dataset.k, L = k[1] === 'l', T = k[0] === 't';
+      const ax = L ? c0.x + c0.w : c0.x, ay = T ? c0.y + c0.h : c0.y;
+      let px = (L ? c0.x : c0.x + c0.w) + dx / bw, py = (T ? c0.y : c0.y + c0.h) + dy / bh;
+      px = Math.min(Math.max(px, 0), 1); py = Math.min(Math.max(py, 0), 1);
+      let w = Math.max(Math.abs(px - ax), MIN), hh = Math.max(Math.abs(py - ay), MIN);
+      if (ratio) {
+        const maxW = L ? ax : 1 - ax, maxH = T ? ay : 1 - ay;
+        if (w / hh > q()) hh = w / q(); else w = hh * q();
+        const sc = Math.min(1, maxW / w, maxH / hh); w *= sc; hh *= sc;
+      }
+      c = { x: L ? ax - w : ax, y: T ? ay - hh : ay, w, h: hh }; drawC();
+    }, () => { c0 = { ...c }; }));
+    const presets = [];
+    const setRatio = (r, el) => {
+      ratio = r; presets.forEach(p => p.classList.toggle('sel', p === el));
+      if (!r) return;
+      const qq = q(); let w, hh;
+      if (qq >= 1) { w = 1; hh = 1 / qq; } else { hh = 1; w = qq; }
+      const cx = c.x + c.w / 2, cy = c.y + c.h / 2;
+      c = { w, h: hh, x: Math.min(Math.max(cx - w / 2, 0), 1 - w), y: Math.min(Math.max(cy - hh / 2, 0), 1 - hh) };
+      drawC();
+    };
+    presets.push(S.tool('free', el => setRatio(null, el)));
+    [['1:1', 1], ['4:5', .8], ['16:9', 16 / 9], ['9:16', 9 / 16]].forEach(([l, r]) => presets.push(S.tool(l, el => setRatio(r, el))));
+    presets[0].classList.add('sel');
+
+    // length: the same timeline as the trim editor
+    let dur = 0, t = { start: 0, end: 0 }, t0 = null, scrub = false;
+    const wrap = document.createElement('div'); wrap.className = 'tl-wrap';
+    const tl = document.createElement('div'); tl.className = 'tl';
+    tl.innerHTML = '<div class="tl-track"></div><div class="tl-out l"></div><div class="tl-out r"></div><div class="tl-sel"></div><div class="tl-ph"></div>';
+    const hA = document.createElement('div'); hA.className = 'tl-h';
+    const hB = document.createElement('div'); hB.className = 'tl-h';
+    tl.append(hA, hB);
+    const times = document.createElement('div'); times.className = 'tl-t';
+    wrap.append(tl, times);
+    S.ed.insertBefore(wrap, S.ed.children[1]);
+    const [oL, oR, sel, ph] = ['.tl-out.l', '.tl-out.r', '.tl-sel', '.tl-ph'].map(k => tl.querySelector(k));
+    const drawT = () => {
+      if (!dur) return;
+      const a = t.start / dur * 100, b = t.end / dur * 100;
+      hA.style.left = a + '%'; hB.style.left = b + '%';
+      sel.style.left = a + '%'; sel.style.width = (b - a) + '%';
+      oL.style.left = 0; oL.style.width = a + '%';
+      oR.style.left = b + '%'; oR.style.width = (100 - b) + '%';
+      times.innerHTML = `<span>${fmtT(t.start)}</span><b>${fmtT(t.end - t.start)}</b><span>${fmtT(t.end)}</span>`;
+    };
+    S.v.addEventListener('loadedmetadata', () => {
+      dur = isFinite(S.v.duration) ? S.v.duration : 0; fit();
+      // starts at the "cut on upload" length if one is set (after the start shave), else the whole thing
+      const u = uni(), s0 = Math.min(u.cutStart || 0, Math.max(0, dur - .5));
+      t = { start: s0, end: u.upCut ? Math.min(dur, s0 + u.upCut) : dur };
+      drawT();
+    });
+    S.v.addEventListener('error', () => { S.close(); finish({ file, crop: null, trim: null }); });
+    requestAnimationFrame(fit);
+    addEventListener('resize', fit);
+    const tick = () => {
+      if (!S.ed.isConnected) return;
+      if (dur) {
+        const ct = S.v.currentTime;
+        if (!scrub && (ct >= t.end - .03 || ct < t.start - .1)) seek(t.start);
+        ph.style.left = (S.v.currentTime / dur * 100) + '%';
+      }
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+    const W = () => tl.clientWidth, MINL = .2;
+    const seek = x => { try { S.v.currentTime = x; } catch (err) {} };
+    drag(hA, dx => { t.start = Math.min(Math.max(t0.start + dx / W() * dur, 0), t.end - MINL); seek(t.start); drawT(); }, () => { t0 = { ...t }; scrub = true; });
+    drag(hB, dx => { t.end = Math.max(Math.min(t0.end + dx / W() * dur, dur), t.start + MINL); seek(t.end - .05); drawT(); }, () => { t0 = { ...t }; scrub = true; });
+    drag(tl, (dx, dy, ev) => {
+      if (t0.mid) {
+        const len = t0.end - t0.start, st = Math.min(Math.max(t0.start + dx / W() * dur, 0), dur - len);
+        t.start = st; t.end = st + len; seek(st); drawT();
+      } else seek(Math.min(Math.max((ev.clientX - tl.getBoundingClientRect().left) / W() * dur, t.start), t.end));
+    }, e => {
+      const r = tl.getBoundingClientRect(), at = (e.clientX - r.left) / W() * dur;
+      t0 = { ...t, mid: at > t.start && at < t.end && (t.end - t.start) < dur - .05 };
+      scrub = true;
+      if (!t0.mid) seek(Math.min(Math.max(at, t.start), t.end));
+    });
+    ['pointerup', 'pointercancel'].forEach(k => S.ed.addEventListener(k, () => { scrub = false; }, true));
+    S.tool('full', () => { setRatio(null, presets[0]); c = { x: 0, y: 0, w: 1, h: 1 }; drawC(); if (dur) { t = { start: 0, end: dur }; drawT(); } });
+  });
 }
+
 async function importFiles(files) {
   if (!files.length) return;
-  files = await cutOnUpload(files);
+  const meta = new Map();
+  const news = files.filter(f => !blobs.has(f.name));
+  if (news.length) {
+    // the lock gives way first, so the editor isn't hidden behind it
+    if (typeof lock !== 'undefined' && lock.on && !lock.preview) lockHide();
+    const kept = [];
+    for (let i = 0; i < news.length; i++) {
+      const r = await openUploadEd(news[i], i, news.length);
+      if (r === 'all') { kept.push(...news.slice(i)); break; }
+      if (r) { kept.push(r.file); meta.set(r.file.name, r); }
+    }
+    files = files.filter(f => blobs.has(f.name)).concat(kept);
+    if (!files.length) { if (typeof lock !== 'undefined' && !itemsFromDb().length && CONFIG.lock.mode !== 'off' && !isOwner()) lockShow(); return; }
+  }
   const fresh = [];
   let added = false;
   for (const f of files) {
@@ -877,7 +1028,10 @@ async function importFiles(files) {
       fresh.push(f);
     }
     if (addToDb(key)) added = true;
+    const m = meta.get(f.name), e = m && curDb().items.find(x => x.name === key);
+    if (e) { e.crop = m.crop; e.trim = m.trim; added = true; }
   }
+  if (meta.size) saveDbs();
   if (added) { items = itemsFromDb(); render(); }
   if (fresh.length) saveFiles(fresh);
   importsChanged();
@@ -2400,7 +2554,7 @@ function resetAll() {
 /* ================= self-update ================= */
 // Bump BUILD whenever the page changes. On launch / when the app comes back to the
 // foreground it checks the live copy (skipping every cache) and reloads if it's newer.
-const BUILD = '2026-12-10-183249';
+const BUILD = '2026-12-10-184001';
 async function checkForUpdate() {
   try {
     if (!/^https?:/.test(location.protocol)) return;
@@ -3436,7 +3590,7 @@ function openUniversal() {
   row('cut black starts', toggle('autoStart'));
   row('cut off start', chips('cutStart', [['off', 0], ['.5s', .5], ['1s', 1], ['2s', 2], ['3s', 3]]), 'shaves this off the start of every video');
   row('cut off end', chips('cutEnd', [['off', 0], ['.5s', .5], ['1s', 1], ['2s', 2], ['3s', 3], ['4s', 4], ['5s', 5]]), 'shaves this off the end of every video');
-  row('cut on upload', slider('upCut', 0, 120, 's', .5), 'drag to any length · all the way left = off · new videos are stored only this long (after the start shave) · saves space & keeps the app light · no quality loss, starts on the nearest keyframe');
+  row('cut on upload', slider('upCut', 0, 120, 's', .5), 'where the length starts in the upload editor · drag to any length · all the way left = the whole video');
   row('max length', chips('maxLen', [['off', 0], ['3s', 3], ['5s', 5], ['10s', 10], ['15s', 15], ['30s', 30]]), 'loops the first part');
   section('layout');
   const tidy = document.createElement('div'); tidy.className = 'uni-btn'; tidy.textContent = 'tidy up now';
