@@ -44,7 +44,7 @@ Imperfections slider (Saturn → look, needs crt tv on): whole-screen colour fri
 ## Start / lock screen
 Visitors with no videos on their iPad see a black screen with one thin line of type: phrases type in, flicker, reverse-type and collapse into a small rainbow line. Tap anywhere: two bubbles, browse (the iPad picker: Photos, Files, iCloud, camera) and airdrop (a short guide: send it, it lands in Photos or Files › Downloads, then pick it). Dragging a video in from Split View works too. Adding a video unlocks with a rainbow sweep.
 
-Secret way in: tap the four corners clockwise from top-left within 6 seconds. Nothing visible reacts. That iPad becomes the owner's: it never shows the lock and gets "owner settings" at the bottom of Saturn.
+Secret way in: tap the four corners clockwise from top-left within 6 seconds. Nothing visible reacts. The same corners on the app's empty black space toggle owner mode on an iPad that already has videos. That iPad becomes the owner's: it never shows the lock and gets "owner settings" at the bottom of Saturn.
 
 ## Owner settings (published for everyone)
 config.json in this repo is read by every visitor's app on load. The owner panel edits it: when the lock shows (until their first video / every visit / never), phrases, text size, pace, rainbow line, airdrop bubble, a preview (leave it with the corners), and "everyone's app": a starting look copied from the owner's current Saturn settings, which visitors keep until they change it. "Publish to everyone" writes config.json through the GitHub API with a fine-grained token (this repo only, Contents read & write) that's stored only on the owner's iPad. GitHub Pages serves the new file in about a minute.

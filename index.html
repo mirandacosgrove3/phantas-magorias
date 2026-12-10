@@ -2230,7 +2230,7 @@ function resetAll() {
 /* ================= self-update ================= */
 // Bump BUILD whenever the page changes. On launch / when the app comes back to the
 // foreground it checks the live copy (skipping every cache) and reloads if it's newer.
-const BUILD = '2026-12-10-165925';
+const BUILD = '2026-12-10-170005';
 async function checkForUpdate() {
   try {
     if (!/^https?:/.test(location.protocol)) return;
@@ -4184,6 +4184,26 @@ function lockAirdrop(on) {
     lock.card.innerHTML = `<div>send it with airdrop from your phone</div><div>it lands in photos, or files › downloads</div><div class="lock-pick">then tap here to pick it</div>`;
   } else { lock.card.innerHTML = ''; lockLoop(); }
 }
+// the same four corners on the app's empty black space (never on titles, videos or menus) turn owner mode on/off,
+// so an iPad that already has videos can still become the owner's
+const appCorners = { seq: [], t: 0 };
+addEventListener('pointerdown', e => {
+  if (!e.isTrusted || lock.on || edOpen || rad || editing) return;
+  if (e.target.closest && e.target.closest('.win, .t, .rlay, .rdim, .dbp, .kb, .xkb, .bar, .toast, .ed')) return;
+  const W = innerWidth, H = innerHeight, R = Math.min(130, Math.min(W, H) * .16);
+  const c = [[0, 0], [W, 0], [W, H], [0, H]].findIndex(([x, y]) => Math.hypot(e.clientX - x, e.clientY - y) < R);
+  const now = performance.now();
+  if (c < 0) { appCorners.seq = []; return; }
+  if (now - appCorners.t > 6000) appCorners.seq = [];
+  if (!appCorners.seq.length) appCorners.t = now;
+  if (c === appCorners.seq.length) appCorners.seq.push(c); else appCorners.seq = c === 0 ? [0] : [];
+  if (appCorners.seq.length === 4) {
+    appCorners.seq = [];
+    const on = !isOwner();
+    try { if (on) localStorage.setItem(OWNER_KEY, '1'); else localStorage.removeItem(OWNER_KEY); } catch (err) {}
+    showToast(on ? 'owner mode · settings are at the bottom of saturn' : 'owner mode off');
+  }
+}, true);
 const LOCK_MENU = { turn: 'flip', rest: 60, core: 30, items: [{ k: 'browse', a: -128 }, { k: 'airdrop', a: -52 }], subs: [] };
 function lockMenuFor() { LOCK_MENU.items = CONFIG.lock.airdrop ? [{ k: 'browse', a: -128 }, { k: 'airdrop', a: -52 }] : [{ k: 'browse', a: -90 }]; }
 
