@@ -44,6 +44,8 @@ Imperfections slider (Saturn → look, needs crt tv on): whole-screen colour fri
 ## Start / lock screen
 Visitors with no videos on their iPad see a black screen with one line in the same type as the titles: phrases about uploading a video type in (each newest letter in the next rainbow colour, turning white when the next lands), reverse-type and collapse into a small rainbow line. Tap anywhere to go straight to the iPad picker (Photos, Files incl. AirDropped videos in Downloads, iCloud, camera); dragging a video in from Split View works too. Adding a video unlocks with a rainbow sweep.
 
+Behind the text, the open list's videos drift sideways in four bands, two above and two below, each clip at its own lightly varying speed with a random blend (screen, lighten, difference or exclusion) that shows where they slide over each other. Owner settings can turn this off or change the drift speed.
+
 Secret way in: three quick taps toward the bottom-right corner. That area never opens the picker, so nothing visible happens. The same triple-tap on the app's empty black space toggles owner mode on an iPad that already has videos. That iPad becomes the owner's: it never shows the lock and gets "owner settings" at the bottom of Saturn.
 
 ## Owner settings (published for everyone)

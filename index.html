@@ -507,7 +507,11 @@
   #lock { position: fixed; inset: 0; z-index: 260000; background: #000; display: none; opacity: 0; transition: opacity .6s ease;
           touch-action: none; -webkit-user-select: none; user-select: none; }
   #lock.on { display: block; } #lock.show { opacity: 1; }
-  #lock .lock-visual { position: absolute; inset: 0; pointer-events: none; }        /* reserved for the visuals to come */
+  #lock .lock-visual { position: absolute; inset: 0; pointer-events: none; overflow: hidden; background: #000; isolation: isolate;
+                      opacity: 0; transition: opacity 1.4s ease; }
+  #lock .lock-visual.on { opacity: 1; }
+  #lock.out .lock-visual { opacity: 0; transition: opacity .6s ease; }
+  #lock .lock-clip { position: absolute; top: 0; left: 0; object-fit: cover; will-change: transform; background: #000; }
   #lock .lock-mid { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); text-align: center; white-space: nowrap; }
   #lock .lock-row { min-height: 1.4em; }
   #lock .lock-txt { font-family: "Helvetica Neue", Helvetica, Arial, sans-serif; font-weight: 100; -webkit-font-smoothing: antialiased;
@@ -2249,7 +2253,7 @@ function resetAll() {
 /* ================= self-update ================= */
 // Bump BUILD whenever the page changes. On launch / when the app comes back to the
 // foreground it checks the live copy (skipping every cache) and reloads if it's newer.
-const BUILD = '2026-12-10-175859';
+const BUILD = '2026-12-10-181017';
 async function checkForUpdate() {
   try {
     if (!/^https?:/.test(location.protocol)) return;
@@ -4052,7 +4056,7 @@ for (const t of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'cl
    publishes it with a GitHub token that lives only on the owner's iPad. */
 const CONFIG_DEF = {
   lock: { mode: 'empty', phrases: ['upload a video to continue', 'upload a video for access', 'upload a video to unlock'],
-          size: 100, pace: 100, line: true },
+          size: 100, pace: 100, line: true, visuals: true, drift: 100 },
   app: {}
 };
 let CONFIG = JSON.parse(JSON.stringify(CONFIG_DEF));
@@ -4085,11 +4089,13 @@ function lockBuild() {
   if (lock.el) return;
   const el = lock.el = document.createElement('div'); el.id = 'lock';
   el.innerHTML = `<div class="lock-visual"></div>
+
     <div class="lock-mid"><div class="lock-row"><span class="lock-txt"></span><i class="lock-caret"></i></div><div class="lock-line"></div></div>`;
   document.body.append(el);
   lock.mid = el.querySelector('.lock-mid'); lock.txt = el.querySelector('.lock-txt');
   lock.line = el.querySelector('.lock-line');
   lock.line.style.backgroundImage = RAINBOW;
+  lock.vis = el.querySelector('.lock-visual');
   el.addEventListener('pointerdown', lockPointer, true);
   el.addEventListener('click', lockClick);
   for (const t of ['touchmove', 'contextmenu']) el.addEventListener(t, e => e.preventDefault(), { passive: false });
@@ -4136,6 +4142,92 @@ async function lockLoop() {
   }
 }
 
+
+// ---- lock visuals: the active list's videos drift sideways in bands above and below the text ----
+// each clip has its own (lightly varying) speed, so they slide into each other now and then;
+// each one gets a random blend, which is what shows where they overlap.
+const LOCK_BLENDS = ['screen', 'lighten', 'difference', 'exclusion'];
+const LV = { lanes: [], raf: 0, last: 0, srcs: [], n: 0 };
+function lvPick() {
+  const it = LV.srcs[LV.n++ % LV.srcs.length];
+  if (LV.n % LV.srcs.length === 0) LV.srcs.sort(() => Math.random() - .5);
+  return it;
+}
+function lvLoad(c) {
+  const it = lvPick();
+  c.it = it; c.ar = 16 / 9;
+  c.v.style.mixBlendMode = LOCK_BLENDS[Math.random() * LOCK_BLENDS.length | 0];
+  c.speed = 1 + (Math.random() - .5) * .36;                         // ±18%
+  c.ph = Math.random() * 6.3; c.wob = .05 + Math.random() * .07;     // a slow breathing on top of that
+  c.v.src = it.src;
+  c.v.play().catch(() => {});
+}
+function lvLayout() {
+  const H = innerHeight, gap = H * .03, mid = H * .14;              // a clear band around the text
+  const zone = (H - mid) / 2 - gap * 1.5, lh = (zone - gap) / 2;
+  const tops = [gap, gap * 2 + lh, H / 2 + mid / 2 + gap * .5, H / 2 + mid / 2 + gap * 1.5 + lh];
+  LV.lanes.forEach((L, i) => { L.y = tops[i]; L.h = lh; });
+}
+function lvStart() {
+  lvStop();
+  if (!lock.vis || CONFIG.lock.visuals === false) return;
+  LV.srcs = itemsFromDb().sort(() => Math.random() - .5); LV.n = 0;
+  if (!LV.srcs.length) return;
+  LV.lanes = [0, 1, 2, 3].map(i => ({ dir: i % 2 ? 1 : -1, base: .85 + Math.random() * .3, clips: [] }));
+  lvLayout();
+  // enough clips to keep each lane full, at most 4 a lane (16 playing at once is about what an iPad decodes smoothly)
+  const W = innerWidth, per = Math.min(4, Math.ceil(W / (LV.lanes[0].h * 1.6)) + 1);
+  for (const L of LV.lanes) {
+    let x = -Math.random() * L.h;
+    for (let k = 0; k < per; k++) {
+      const v = document.createElement('video');
+      v.className = 'lock-clip'; v.muted = true; v.loop = true; v.playsInline = true; v.autoplay = true;
+      v.setAttribute('playsinline', ''); v.setAttribute('muted', ''); v.disablePictureInPicture = true;
+      const c = { v, x };
+      v.addEventListener('loadedmetadata', () => {
+        if (v.videoWidth) c.ar = Math.max(.5, Math.min(2.4, v.videoWidth / v.videoHeight));
+        const tr = c.it && c.it.trim; if (tr) try { v.currentTime = tr.start; } catch (e) {}
+      });
+      v.addEventListener('timeupdate', () => { const tr = c.it && c.it.trim; if (tr && v.currentTime >= tr.end - .05) try { v.currentTime = tr.start; } catch (e) {} });
+      lvLoad(c);
+      lock.vis.append(v); L.clips.push(c);
+      x += L.h * c.ar + L.h * (.1 + Math.random() * .4);
+    }
+  }
+  lock.vis.classList.add('on');
+  LV.last = 0; LV.raf = requestAnimationFrame(lvTick);
+}
+function lvTick(now) {
+  LV.raf = 0;
+  if (!lock.on && !lock.el.classList.contains('out')) return;
+  const dt = LV.last ? Math.min(.1, (now - LV.last) / 1000) : 0; LV.last = now;
+  const W = innerWidth, px = W * .022 * (CONFIG.lock.drift || 100) / 100, t = now / 1000;   // ~2% of the width a second
+  for (const L of LV.lanes) {
+    for (const c of L.clips) {
+      const w = L.h * c.ar;
+      c.x += px * L.base * c.speed * (1 + c.wob * Math.sin(t * .4 + c.ph)) * dt;
+      if (c.x > W + 4) {
+        // off the far edge: comes back in behind the last one in the lane, with the next video
+        const back = Math.min(...L.clips.filter(o => o !== c).map(o => o.x), W);
+        lvLoad(c);
+        c.x = Math.min(-L.h * c.ar, back - L.h * c.ar - L.h * (Math.random() * .5 - .15));
+      }
+      // lanes going the other way are the same motion, mirrored
+      const sx = L.dir > 0 ? c.x : W - c.x - w;
+      c.v.style.width = w + 'px'; c.v.style.height = L.h + 'px';
+      c.v.style.transform = `translate3d(${sx.toFixed(1)}px,${L.y.toFixed(1)}px,0)`;
+    }
+  }
+  LV.raf = requestAnimationFrame(lvTick);
+}
+function lvStop() {
+  if (LV.raf) cancelAnimationFrame(LV.raf); LV.raf = 0;
+  for (const L of LV.lanes) for (const c of L.clips) { c.v.pause(); c.v.removeAttribute('src'); c.v.load(); c.v.remove(); }
+  LV.lanes = [];
+  if (lock.vis) lock.vis.classList.remove('on');
+}
+addEventListener('resize', () => { if (LV.lanes.length) lvLayout(); });
+
 function lockShow(preview) {
   lockBuild();
   lock.preview = !!preview; lock.on = true;
@@ -4143,18 +4235,19 @@ function lockShow(preview) {
   lock.el.classList.add('on');
   void lock.el.offsetWidth; lock.el.classList.add('show');
   lockLoop();
+  lvStart();
 }
 function lockHide(animate = true) {
   if (!lock.on) return;
   lock.on = false; lock.token++;
   closeRadial(true);
-  if (!animate) { lock.el.classList.remove('on', 'show'); return; }
+  if (!animate) { lvStop(); lock.el.classList.remove('on', 'show'); return; }
   // unlock: the text gives way to one rainbow line that sweeps open across the screen
   lock.el.classList.add('out');
   lock.txt.textContent = '';
   lock.line.style.width = '120vw';
   setTimeout(() => lock.el.classList.remove('show'), 650);
-  setTimeout(() => lock.el.classList.remove('on', 'out'), 1300);
+  setTimeout(() => { if (!lock.on) { lvStop(); lock.el.classList.remove('on', 'out'); } }, 1300);
 }
 // should this visitor see the lock right now?
 function lockCheck(startup) {
@@ -4245,6 +4338,8 @@ function openOwner() {
   row('text size', slider(L, 'size', 60, 200, '%'), '100% = the same size as the titles');
   row('pace', slider(L, 'pace', 40, 220, '%'), 'how fast the phrases type and change');
   row('rainbow line', toggle(L, 'line'), 'the little line between phrases');
+  row('drifting videos', toggle(L, 'visuals'), 'the videos in the open list slide by above & below the text');
+  row('drift speed', slider(L, 'drift', 30, 300, '%'), 'how fast they slide');
   row('preview', btn('show the lock screen', () => { lockShow(true); }), 'leave it by triple-tapping toward the bottom-right');
 
   sec("everyone's app");
