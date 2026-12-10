@@ -77,3 +77,9 @@ Saturn → length → "size on upload": full / 1080p (default) / 720p. When you 
 The app reloads itself when a newer version is published, but never while a picker is open, an editor is up, or videos are saving (coming back from the picker used to trigger the reload and drop the picked video). After an update it says "updated ✓" with the version time.
 
 Tip for long / 4K videos from Photos: in the picker, the options button lets you set Format from Automatic to Current, which skips iPadOS's own compression step (slow, and it can fail silently on long clips).
+
+## Clean up storage
+
+Saturn → length → "clean up storage" (tap twice). Copies every stored video, exactly as it is now (converted small copies and 4Ks not converted yet), into a brand-new store one at a time, checks the count, then deletes the old store and any leftovers and reloads. Deleting the store is what makes Safari let go of space. If anything fails it keeps using the old store (nothing is lost).
+
+Why it was needed: cuts and conversions used to save a video as thousands of small slices of the original file, and Safari could copy the whole original for each slice (a few GB of videos became 100+ GB of website data). Cuts now copy one continuous range, and conversions write plain in-memory buffers.

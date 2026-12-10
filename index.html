@@ -689,10 +689,11 @@ function isDuplicate(name, size, mod) {
 }
 
 /* ================= storage (keeps picked videos between visits) ================= */
-function idb() {
+let IDB_NAME = (() => { try { return localStorage.getItem('phantas-idb') || 'phantas'; } catch (e) { return 'phantas'; } })();
+function idb(name = IDB_NAME) {
   return new Promise((res, rej) => {
     try {
-      const r = indexedDB.open('phantas', 1);
+      const r = indexedDB.open(name, 1);
       r.onupgradeneeded = () => r.result.createObjectStore('videos', { keyPath: 'name' });
       r.onsuccess = () => res(r.result);
       r.onerror = () => rej(r.error);
@@ -791,7 +792,7 @@ addEventListener('pointerdown', e => { lastPtr.x = e.clientX; lastPtr.y = e.clie
 function openVideoPicker() { anchorClick(picker); }
 // a picker is up (from the tap until its change/cancel, or 15 minutes at most)
 let pickingSince = 0;
-const addBusy = () => shrinking || (pickingSince && performance.now() - pickingSince < 9e5) ||
+const addBusy = () => shrinking || rebuilding || (pickingSince && performance.now() - pickingSince < 9e5) ||
   [...imports.values()].some(im => im.state === 'queued' || im.state === 'saving') || !!document.querySelector('.ed');
 function anchorClick(inp) {
   pickingSince = performance.now();
@@ -976,14 +977,14 @@ async function cutVideo(file, start, len, MP4Box, rot = 0) {
   // offsets depend only on moov size, which doesn't depend on offset values (co64 is fixed width)
   const zero = tracks.map(T => T.s.map(() => 0));
   const moovLen = moovWith(zero).length;
-  let pos = ftyp.length + moovLen + 16;
-  const parts = [], offsArr = [];
-  for (const T of tracks) {
-    offsArr.push(T.s.map(x => { const p = pos; pos += x.size; parts.push(file.slice(x.offset, x.offset + x.size)); return p; }));
-  }
-  const mdatLen = pos - ftyp.length - moovLen;
-  const head = new Uint8Array([...ftyp, ...moovWith(offsArr), ...u32(1), ...enc('mdat'), ...u64(mdatLen)]);
-  const out = new Blob([head, ...parts], { type: 'video/mp4' });
+  // the kept samples are copied as ONE range of the source, in their original order. (Thousands of little
+  // slices of a file made Safari copy the whole source for each one: a few GB turned into 100+ GB.)
+  const base = ftyp.length + moovLen + 16;
+  let lo = Infinity, hi = 0;
+  for (const T of tracks) for (const x of T.s) { lo = Math.min(lo, x.offset); hi = Math.max(hi, x.offset + x.size); }
+  const offsArr = tracks.map(T => T.s.map(x => base + x.offset - lo));
+  const head = new Uint8Array([...ftyp, ...moovWith(offsArr), ...u32(1), ...enc('mdat'), ...u64(hi - lo + 16)]);
+  const out = new Blob([head, file.slice(lo, hi)], { type: 'video/mp4' });
   out.t0 = (vs[i0].cts - sh) / vts;                                       // where it really starts (a keyframe)
   return out;
 }
@@ -1051,7 +1052,13 @@ function muxMp4(tracks) {
   let pos = ftyp.length + mlen + 16;
   const offsArr = tracks.map(T => T.sizes.map(z => { const p = pos; pos += z; return p; }));
   const head = new Uint8Array([...ftyp, ...moov(offsArr), ...u32(1), ...enc('mdat'), ...u64(pos - ftyp.length - mlen)]);
-  return new Blob([head, ...tracks.flatMap(T => T.parts)], { type: 'video/mp4' });
+  // pack the bytes into a few big buffers (never file slices)
+  const packed = [], all = tracks.flatMap(T => T.parts);
+  let cur = [], curLen = 0;
+  const flush = () => { if (!curLen) return; const b = new Uint8Array(curLen); let o = 0; for (const p of cur) { b.set(p, o); o += p.length; } packed.push(b); cur = []; curLen = 0; };
+  for (const p of all) { cur.push(p); curLen += p.length; if (curLen > (8 << 20)) flush(); }
+  flush();
+  return new Blob([head, ...packed], { type: 'video/mp4' });
 }
 function avc1Entry(desc, W, H) {
   const enc = s => [...s].map(c => c.charCodeAt(0));
@@ -1224,7 +1231,7 @@ async function shrinkVideo(file, start, end, maxLong, rot, M, onProg) {
     if (ak.length) {
       const first = (ak[0].cts - ash) / ats;
       tracks.push({ hdlr: 'soun', ts: ats, stsd: [...await D.raw(D.at.mdia.minf.stbl.stsd)], sizes: ak.map(x => x.size), durs: ak.map(x => x.duration),
-        parts: ak.map(x => file.slice(x.offset, x.offset + x.size)), skip: Math.max(0, Math.round((start - first) * ats)) });
+        parts: await (async () => { const rd = rangeReader(file), o = []; for (const x of ak) o.push((await rd(x.offset, x.size)).slice()); return o; })(), skip: Math.max(0, Math.round((start - first) * ats)) });
     }
   }
   onProg && onProg(1);
@@ -1282,6 +1289,62 @@ async function shrinkAll(maxP, show = () => {}) {
   const st = await storageLine();
   say(`${maxP}p: ${done} made smaller${done ? ` <i>${esc(fmtMB(before))} → ${esc(fmtMB(after))}</i>` : ''}${skipped ? ` · ${skipped} already small` : ''}${failed ? ` · ${failed} couldn't` : ''}${st ? ` <i>· ${st}</i>` : ''}`,
     1, { bad: !!failed && !done, hold: 7000 });
+}
+
+
+// ---- clean up storage: copy every video (as it is now: small copies, and 4Ks not converted yet) into a
+// brand-new store, one at a time as plain whole files, then delete the old store and anything left over.
+// Deleting a store is what makes Safari let go of the bloat. Then the app reloads from the new store.
+let rebuilding = false;
+async function rebuildStorage(show = () => {}) {
+  if (rebuilding || shrinking) return;
+  rebuilding = true;
+  const say = (html, f, opts) => { upStatus(html, f, opts); show(html.replace(/<[^>]+>/g, ''), f); };
+  const oldName = IDB_NAME, newName = 'phantas-' + Date.now();
+  try {
+    const before = await storageLine();
+    say('getting ready…', null);
+    // half-made stores from an earlier try that didn't finish
+    const del0 = name => new Promise(res => { const r = indexedDB.deleteDatabase(name); r.onsuccess = r.onerror = r.onblocked = () => res(); setTimeout(res, 8000); });
+    try { for (const d of (await indexedDB.databases()) || []) if (d.name && /^phantas-\d+$/.test(d.name) && d.name !== oldName) await del0(d.name); } catch (e) {}
+    const oldDb = await idb(oldName);
+    const keys = await new Promise((res, rej) => { const r = oldDb.transaction('videos').objectStore('videos').getAllKeys(); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+    const newDb = await idb(newName);
+    let n = 0;
+    for (const k of keys) {
+      say(`copying <i>${n + 1} of ${keys.length} · ${esc(titleFor(k))}</i>`, n / keys.length);
+      const rec = await new Promise((res, rej) => { const r = oldDb.transaction('videos').objectStore('videos').get(k); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+      if (!rec || !rec.blob) { n++; continue; }
+      // each stored video is one whole file; the new store writes its own copy (no big read into memory)
+      const fresh = rec.blob;
+      await new Promise((res, rej) => {
+        const tx = newDb.transaction('videos', 'readwrite');
+        tx.objectStore('videos').put({ ...rec, blob: fresh, size: fresh.size });
+        tx.oncomplete = res; tx.onerror = () => rej(tx.error); tx.onabort = () => rej(tx.error);
+      });
+      n++;
+      await sleep(0);
+    }
+    // check the copy before letting go of anything
+    const count = await new Promise((res, rej) => { const r = newDb.transaction('videos').objectStore('videos').count(); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+    if (count < keys.length) throw new Error(`only ${count} of ${keys.length} copied, kept the old store`);
+    localStorage.setItem('phantas-idb', newName); IDB_NAME = newName;
+    oldDb.close(); newDb.close();
+    say('deleting the old store…', 1);
+    const del = name => new Promise(res => { const r = indexedDB.deleteDatabase(name); r.onsuccess = r.onerror = r.onblocked = () => res(); setTimeout(res, 8000); });
+    await del(oldName);
+    // leftovers from earlier tries
+    try { for (const d of (await indexedDB.databases()) || []) if (d.name && /^phantas/.test(d.name) && d.name !== newName) await del(d.name); } catch (e) {}
+    const after = await storageLine();
+    say(`clean ✓ <i>${keys.length} videos kept · ${esc(before)} → ${esc(after)}</i> · reloading`, 1, { hold: 4000 });
+    await sleep(2500);
+    location.reload();
+  } catch (e) {
+    console.warn('rebuild failed', e);
+    // keep using the old store; drop the half-made new one
+    try { indexedDB.deleteDatabase(newName); } catch (e2) {}
+    say(`couldn't clean up · ${esc((e && e.message) || 'error')} <i>(nothing was lost)</i>`, 1, { bad: true, hold: 9000 });
+  } finally { rebuilding = false; }
 }
 
 // ---- upload editor: every new video opens in a preview with crop + length before it's added ----
@@ -3325,7 +3388,7 @@ function resetAll() {
 /* ================= self-update ================= */
 // Bump BUILD whenever the page changes. On launch / when the app comes back to the
 // foreground it checks the live copy (skipping every cache) and reloads if it's newer.
-const BUILD = '2026-12-10-201631';
+const BUILD = '2026-12-10-202609';
 async function checkForUpdate() {
   try {
     if (!/^https?:/.test(location.protocol)) return;
@@ -4388,6 +4451,15 @@ function openUniversal() {
       .finally(() => { shrinking = false; setTimeout(() => { if (shrinkB.isConnected) shrinkB.textContent = 'make the videos already here that size'; }, 6000); });
   });
   row('', shrinkB, 'one at a time in the background · crops, trims & titles stay');
+  const cleanB = document.createElement('div'); cleanB.className = 'uni-btn'; cleanB.textContent = 'clean up storage';
+  let armedC = 0;
+  cleanB.addEventListener('click', () => {
+    if (rebuilding || shrinking) return;
+    if (!armedC || performance.now() - armedC > 4000) { armedC = performance.now(); cleanB.textContent = 'tap again · rebuilds storage with the videos as they are now, then reloads'; return; }
+    armedC = 0; cleanB.textContent = 'working…';
+    rebuildStorage((txt, f) => { if (cleanB.isConnected) cleanB.textContent = f != null && f < 1 ? `${txt} · ${Math.round(f * 100)}%` : txt; });
+  });
+  row('', cleanB, 'keeps every video exactly as it is now (small copies & 4Ks not converted yet), throws away leftovers · fixes a bloated Safari storage · keep the app open until it reloads');
   row('cut on upload', slider('upCut', 0, 120, 's', .5), 'where the length starts in the upload editor · drag to any length · all the way left = the whole video');
   row('max length', chips('maxLen', [['off', 0], ['3s', 3], ['5s', 5], ['10s', 10], ['15s', 15], ['30s', 30]]), 'loops the first part');
   section('layout');
