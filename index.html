@@ -716,8 +716,154 @@ function openPicker() {
   picker.click();
 }
 picker.addEventListener('change', () => { const files = [...picker.files]; picker.value = ''; importFiles(files); });
-function importFiles(files) {
+// ---- cut on upload: new videos longer than the set length are cut down before they're stored ----
+let mp4boxP = null;
+function loadMp4Box() {
+  return mp4boxP || (mp4boxP = new Promise((res, rej) => {
+    const sc = document.createElement('script'); sc.src = 'mp4box.min.js';
+    sc.onload = () => res(window.MP4Box); sc.onerror = () => { mp4boxP = null; rej(new Error('mp4box')); };
+    document.head.append(sc);
+  }));
+}
+// lossless length cut: keeps [start, start+len) of the first video + first audio track, copying the
+// encoded samples untouched (no re-encode). The cut starts on the keyframe at or before `start`.
+// Returns a Blob, or null if the file can't be cut (not mp4/mov, too short, odd structure).
+async function cutVideo(file, start, len, MP4Box) {
+  const mp4 = MP4Box.createFile(false);
+  let ready = false, failed = false;
+  mp4.onReady = () => { ready = true; };
+  mp4.onError = () => { failed = true; };
+  const CH = 4 << 20;
+  let off = 0;
+  while (!ready && !failed && off < file.size) {
+    const buf = await file.slice(off, off + CH).arrayBuffer();
+    buf.fileStart = off;
+    const next = mp4.appendBuffer(buf);
+    off = next > off ? next : off + buf.byteLength;
+  }
+  if (!ready) { try { mp4.flush(); } catch (e) {} }
+  if (!ready || !mp4.moov) return null;
+
+  const traks = mp4.moov.traks;
+  const vt = traks.find(t => t.mdia.hdlr.handler === 'vide');
+  const at = traks.find(t => t.mdia.hdlr.handler === 'soun');
+  if (!vt) return null;
+  const pick = t => t && mp4.getTrackSamplesInfo(t.tkhd.track_id);
+  const vs = pick(vt), as = pick(at);
+  if (!vs || !vs.length) return null;
+  const vts = vt.mdia.mdhd.timescale;
+  const total = (vs[vs.length - 1].dts + vs[vs.length - 1].duration) / vts;
+  if (total <= start + len + .25) return null;                       // already short enough
+
+  // video: from the last keyframe at/before start, through everything decoded before start+len
+  let i0 = 0;
+  for (let i = 0; i < vs.length; i++) { if (vs[i].cts / vts > start + .001) break; if (vs[i].is_sync) i0 = i; }
+  const t0 = vs[i0].dts / vts, t1 = t0 + len;
+  let i1 = i0;
+  while (i1 < vs.length && vs[i1].dts / vts < t1) i1++;
+  const vk = vs.slice(i0, i1);
+  let ak = [];
+  if (as && as.length) {
+    const ats = at.mdia.mdhd.timescale;
+    ak = as.filter(s => s.dts / ats >= t0 - 1e-4 && s.dts / ats < t1);
+  }
+  const tracks = [{ t: vt, s: vk, video: true }];
+  if (ak.length) tracks.push({ t: at, s: ak, video: false });
+
+  // ---- write the boxes ----
+  const enc = s => [...s].map(c => c.charCodeAt(0));
+  const u32 = n => [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255];
+  const u64 = n => [...u32(Math.floor(n / 4294967296)), ...u32(n >>> 0)];
+  const u16 = n => [(n >> 8) & 255, n & 255];
+  const box = (type, ...parts) => {
+    const body = parts.flat(Infinity);
+    return [...u32(body.length + 8), ...enc(type), ...body];
+  };
+  const full = (type, v, flags, ...parts) => box(type, v, (flags >> 16) & 255, (flags >> 8) & 255, flags & 255, ...parts);
+  const raw = async b => [...new Uint8Array(await file.slice(b.start, b.start + b.size).arrayBuffer())];
+  const mts = mp4.moov.mvhd.timescale || 1000;
+  const matrix = m => [...m].map(x => u32(x));
+  const IDENT = [0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x40000000];
+
+  const ftyp = mp4.ftyp ? await raw(mp4.ftyp) : box('ftyp', enc('isom'), u32(512), enc('isomiso2mp41'));
+  const prep = [];
+  for (const T of tracks) {
+    const ts = T.t.mdia.mdhd.timescale, s = T.s, base = s[0].dts;
+    const mediaDur = s.reduce((a, x) => a + x.duration, 0);
+    const minCts = Math.min(...s.map(x => x.cts)) - base;
+    const presDur = T.video ? Math.max(1, mediaDur) : mediaDur;
+    T.movDur = Math.round(presDur / ts * mts);
+    const stts = []; for (const x of s) { const l = stts[stts.length - 1]; if (l && l[1] === x.duration) l[0]++; else stts.push([1, x.duration]); }
+    const offs = s.map(x => x.cts - x.dts), anyOff = offs.some(o => o), neg = offs.some(o => o < 0);
+    const ctts = []; if (anyOff) for (const o of offs) { const l = ctts[ctts.length - 1]; if (l && l[1] === o) l[0]++; else ctts.push([1, o]); }
+    const syncs = s.map((x, i) => x.is_sync ? i + 1 : 0).filter(Boolean);
+    T.stsd = await raw(T.t.mdia.minf.stbl.stsd);
+    T.build = (chunkOffs) => {
+      const th = T.t.tkhd;
+      const tkhd = full('tkhd', 0, 3, u32(0), u32(0), u32(T.idx), u32(0), u32(T.movDur), u32(0), u32(0),
+        u16(th.layer || 0), u16(th.alternate_group || 0), u16(T.video ? 0 : 0x100), u16(0),
+        matrix(th.matrix || IDENT), u32(th.width || 0), u32(th.height || 0));
+      const edts = box('edts', full('elst', 0, 0, u32(1), u32(T.movDur), u32(Math.max(0, minCts)), u16(1), u16(0)));
+      const lang = T.t.mdia.mdhd.language || 0x55c4;
+      const mdhd = full('mdhd', 0, 0, u32(0), u32(0), u32(ts), u32(mediaDur), u16(typeof lang === 'number' ? lang : 0x55c4), u16(0));
+      const hdlr = full('hdlr', 0, 0, u32(0), enc(T.video ? 'vide' : 'soun'), u32(0), u32(0), u32(0), enc(T.video ? 'VideoHandler' : 'SoundHandler'), 0);
+      const xmhd = T.video ? full('vmhd', 0, 1, u16(0), u16(0), u16(0), u16(0)) : full('smhd', 0, 0, u16(0), u16(0));
+      const dinf = box('dinf', full('dref', 0, 0, u32(1), full('url ', 0, 1)));
+      const stbl = box('stbl', T.stsd,
+        full('stts', 0, 0, u32(stts.length), stts.map(([c, d]) => [u32(c), u32(d)])),
+        anyOff ? full('ctts', neg ? 1 : 0, 0, u32(ctts.length), ctts.map(([c, o]) => [u32(c), u32(o)])) : [],
+        T.video && syncs.length < s.length ? full('stss', 0, 0, u32(syncs.length), syncs.map(u32)) : [],
+        full('stsc', 0, 0, u32(1), u32(1), u32(1), u32(1)),
+        full('stsz', 0, 0, u32(0), u32(s.length), s.map(x => u32(x.size))),
+        full('co64', 0, 0, u32(s.length), chunkOffs.map(u64)));
+      return box('trak', tkhd, edts, box('mdia', mdhd, hdlr, box('minf', xmhd, dinf, stbl)));
+    };
+    prep.push(T);
+  }
+  tracks.forEach((T, i) => T.idx = i + 1);
+  const movDur = Math.max(...tracks.map(T => T.movDur));
+  const moovWith = offsArr => box('moov',
+    full('mvhd', 0, 0, u32(0), u32(0), u32(mts), u32(movDur), u32(0x10000), u16(0x100), u16(0), u32(0), u32(0),
+      matrix(IDENT), u32(0), u32(0), u32(0), u32(0), u32(0), u32(0), u32(tracks.length + 1)),
+    tracks.map((T, i) => T.build(offsArr[i])));
+  // offsets depend only on moov size, which doesn't depend on offset values (co64 is fixed width)
+  const zero = tracks.map(T => T.s.map(() => 0));
+  const moovLen = moovWith(zero).length;
+  let pos = ftyp.length + moovLen + 16;
+  const parts = [], offsArr = [];
+  for (const T of tracks) {
+    offsArr.push(T.s.map(x => { const p = pos; pos += x.size; parts.push(file.slice(x.offset, x.offset + x.size)); return p; }));
+  }
+  const mdatLen = pos - ftyp.length - moovLen;
+  const head = new Uint8Array([...ftyp, ...moovWith(offsArr), ...u32(1), ...enc('mdat'), ...u64(mdatLen)]);
+  return new Blob([head, ...parts], { type: 'video/mp4' });
+}
+
+const fmtMB = n => n >= 1e9 ? (n / 1e9).toFixed(1) + ' GB' : Math.max(.1, n / 1e6).toFixed(n < 1e7 ? 1 : 0) + ' MB';
+async function cutOnUpload(files) {
+  const u = uni(), len = u.upCut;
+  if (!len) return files;
+  const todo = files.filter(f => !blobs.has(f.name));
+  if (!todo.length) return files;
+  showToast(`cutting to ${len}s…`);
+  let M; try { M = await loadMp4Box(); } catch (e) { showToast('couldn\'t load the cutter · kept full length'); return files; }
+  let saved = 0, n = 0;
+  const out = await Promise.all(files.map(async f => {
+    if (!todo.includes(f)) return f;
+    try {
+      // keeps the start-shave too, so "cut off start" still has something to shave
+      const b = await cutVideo(f, 0, (u.cutStart || 0) + len, M);
+      if (!b) return f;
+      saved += f.size - b.size; n++;
+      return new File([b], f.name, { type: 'video/mp4', lastModified: f.lastModified });
+    } catch (e) { console.warn('cut failed', f.name, e); return f; }
+  }));
+  showToast(n ? `cut ${n} video${n > 1 ? 's' : ''} to ${len}s · saved ${fmtMB(saved)}` : `nothing longer than ${len}s`);
+  return out;
+}
+async function importFiles(files) {
   if (!files.length) return;
+  files = await cutOnUpload(files);
   const fresh = [];
   let added = false;
   for (const f of files) {
@@ -2253,7 +2399,7 @@ function resetAll() {
 /* ================= self-update ================= */
 // Bump BUILD whenever the page changes. On launch / when the app comes back to the
 // foreground it checks the live copy (skipping every cache) and reloads if it's newer.
-const BUILD = '2026-12-10-181017';
+const BUILD = '2026-12-10-182925';
 async function checkForUpdate() {
   try {
     if (!/^https?:/.test(location.protocol)) return;
@@ -3043,7 +3189,7 @@ function openPlayback(it) {
 
 /* ================= universal adjustments (per database, layered over each video's own edits) ================= */
 const UNI_DEF = { autoEnd: false, autoStart: false, cutStart: 0, cutEnd: 0, maxLen: 0, ratio: 0, mode: 'off', crt: 0, crtCurve: 50, crtRes: 480, crtFx: 0,
-                  look: 'none', bri: 100, con: 100, sat: 100, hue: 0, blend: 'normal', corners: 0 };
+                  look: 'none', bri: 100, con: 100, sat: 100, hue: 0, blend: 'normal', corners: 0, upCut: 0 };
 const LOOKS = {
   none: '', mono: 'grayscale(1)', noir: 'grayscale(1) contrast(1.45) brightness(.9)',
   faded: 'contrast(.82) saturate(.7) brightness(1.08)', warm: 'sepia(.3) saturate(1.25) hue-rotate(-10deg)',
@@ -3288,6 +3434,7 @@ function openUniversal() {
   row('cut black starts', toggle('autoStart'));
   row('cut off start', chips('cutStart', [['off', 0], ['.5s', .5], ['1s', 1], ['2s', 2], ['3s', 3]]), 'shaves this off the start of every video');
   row('cut off end', chips('cutEnd', [['off', 0], ['.5s', .5], ['1s', 1], ['2s', 2], ['3s', 3], ['4s', 4], ['5s', 5]]), 'shaves this off the end of every video');
+  row('cut on upload', chips('upCut', [['off', 0], ['5s', 5], ['10s', 10], ['15s', 15], ['30s', 30], ['60s', 60]]), 'new videos are stored only this long (after the start shave) · saves space & keeps the app light · no quality loss, starts on the nearest keyframe');
   row('max length', chips('maxLen', [['off', 0], ['3s', 3], ['5s', 5], ['10s', 10], ['15s', 15], ['30s', 30]]), 'loops the first part');
   section('layout');
   const tidy = document.createElement('div'); tidy.className = 'uni-btn'; tidy.textContent = 'tidy up now';

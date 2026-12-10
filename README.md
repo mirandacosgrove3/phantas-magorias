@@ -51,3 +51,7 @@ Secret way in: three quick taps toward the bottom-right corner. That area never 
 ## Owner settings (published for everyone)
 config.json in this repo is read by every visitor's app on load. The owner panel edits it: when the lock shows (until their first video / every visit / never), phrases, text size (% of the title size), pace, rainbow line, a preview (leave it with the triple-tap), and "everyone's app": a starting look copied from the owner's current Saturn settings, which visitors keep until they change it. "Publish to everyone" writes config.json through the GitHub API with a fine-grained token (this repo only, Contents read & write) that's stored only on the owner's iPad. GitHub Pages serves the new file in about a minute.
 The title list ends with a pink "complete session" line: it closes every video and returns to the start screen, keeping all settings, edits and stored videos; adding a video unlocks again.
+
+## Cut on upload
+
+Saturn → length → "cut on upload" (off / 5 / 10 / 15 / 30 / 60 s). New videos longer than that are cut before they're stored, so they take less space and load lighter. The cut copies the original encoded frames (no re-encode, no quality loss), keeps the sound and rotation, and starts on the nearest keyframe. It's done by `mp4box.min.js` (mp4box.js, bundled), loaded only when a cut runs. Works for .mp4 / .mov; anything else is kept whole. As an owner setting ("use my current look") it applies to everyone.
