@@ -48,3 +48,4 @@ Secret way in: tap the four corners clockwise from top-left within 6 seconds. No
 
 ## Owner settings (published for everyone)
 config.json in this repo is read by every visitor's app on load. The owner panel edits it: when the lock shows (until their first video / every visit / never), phrases, text size, pace, rainbow line, airdrop bubble, a preview (leave it with the corners), and "everyone's app": a starting look copied from the owner's current Saturn settings, which visitors keep until they change it. "Publish to everyone" writes config.json through the GitHub API with a fine-grained token (this repo only, Contents read & write) that's stored only on the owner's iPad. GitHub Pages serves the new file in about a minute.
+The title list ends with a pink "complete session" line: it closes every video and returns to the start screen, keeping all settings, edits and stored videos; adding a video unlocks again.

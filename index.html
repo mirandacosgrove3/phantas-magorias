@@ -36,6 +36,7 @@
   .t:active { opacity: .3; }
   .t .txt { transition: color .2s; }
   .t.active .txt { color: #ff6fb5; }
+  .t.end { margin-top: 1.2em; } .t.end .txt { color: #ff6fb5; }
   .t .ln {
     display: inline-block; vertical-align: middle;
     width: 0; height: 1.5px; border-radius: 1px;
@@ -565,6 +566,13 @@ const PAD = 14;
 // any scroll cancels a pending title hold
 const titleHolds = new Set();
 addEventListener('scroll', () => { for (const c of titleHolds) c(); titleHolds.clear(); }, { passive: true });
+const sessionRow = { row: null, txt: null };
+function completeSession() {
+  closeRadial(true); dropFocus(true);
+  resetAll();
+  scrollTo(0, 0);
+  lockShow();
+}
 function render() {
   list.innerHTML = '';
   if (!items.length) {
@@ -612,6 +620,13 @@ function render() {
     };
     list.append(d);
   }
+  // the last line: end this session and go back to the start screen (settings and videos stay)
+  const end = document.createElement('div'); end.className = 't end';
+  const et = document.createElement('span'); et.className = 'txt'; et.textContent = 'complete session';
+  end.append(et);
+  end.onclick = () => { if (editing || edOpen) return; completeSession(); };
+  list.append(end);
+  sessionRow.row = end; sessionRow.txt = et;
   syncRows();
   paintLines();
   // videos added from the keyboard mid-rename: keep the rename going on the rebuilt row
@@ -2230,7 +2245,7 @@ function resetAll() {
 /* ================= self-update ================= */
 // Bump BUILD whenever the page changes. On launch / when the app comes back to the
 // foreground it checks the live copy (skipping every cache) and reloads if it's newer.
-const BUILD = '2026-12-10-170005';
+const BUILD = '2026-12-10-173811';
 async function checkForUpdate() {
   try {
     if (!/^https?:/.test(location.protocol)) return;
@@ -3816,7 +3831,7 @@ function tvRowQuad(gl, it, W, H, ts) {
   const r = row.getBoundingClientRect();
   if (r.bottom < -10 || r.top > H + 10 || r.right < 0 || r.left > W || !r.width) return null;
   const cl = row.classList;
-  const col = cl.contains('canceled') ? '#ff3b4a' : cl.contains('saved') ? '#2ee6d2' : (cl.contains('active') || cl.contains('held') || cl.contains('editing')) ? '#ff6fb5' : '#fff';
+  const col = cl.contains('canceled') ? '#ff3b4a' : cl.contains('saved') ? '#2ee6d2' : (cl.contains('active') || cl.contains('held') || cl.contains('editing') || cl.contains('end')) ? '#ff6fb5' : '#fff';
   const text = it.txt ? it.txt.textContent : '';
   const ln = cl.contains('collapsed') ? row.querySelector('.ln') : null;
   const lr = ln ? ln.getBoundingClientRect() : null;
@@ -3887,7 +3902,7 @@ function tvFrame(now) {
   gl.enable(gl.BLEND); gl.blendEquation(gl.FUNC_ADD); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
   gl.uniform2f(U.res, W, H);
   if (!document.documentElement.classList.contains('tvlift'))
-    for (const it of items) { if (!it.row || !it.row.isConnected) continue; const q = tvRowQuad(gl, it, W, H, ts); if (q) quad(q[0], q[1], q[2], q[3], q[4]); }
+    for (const it of [...items, sessionRow]) { if (!it.row || !it.row.isConnected) continue; const q = tvRowQuad(gl, it, W, H, ts); if (q) quad(q[0], q[1], q[2], q[3], q[4]); }
   const auds = document.querySelectorAll('.aud canvas');
   if (auds.length) {
     if (!tv.audTex) tv.audTex = [];
