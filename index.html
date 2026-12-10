@@ -789,7 +789,12 @@ async function storageLine() {
 const lastPtr = { x: innerWidth / 2, y: innerHeight / 2 };
 addEventListener('pointerdown', e => { lastPtr.x = e.clientX; lastPtr.y = e.clientY; }, true);
 function openVideoPicker() { anchorClick(picker); }
+// a picker is up (from the tap until its change/cancel, or 15 minutes at most)
+let pickingSince = 0;
+const addBusy = () => (pickingSince && performance.now() - pickingSince < 9e5) ||
+  [...imports.values()].some(im => im.state === 'queued' || im.state === 'saving') || !!document.querySelector('.ed');
 function anchorClick(inp) {
+  pickingSince = performance.now();
   inp.style.left = Math.round(lastPtr.x) + 'px';
   inp.style.top = Math.round(lastPtr.y) + 'px';
   inp.click();
@@ -814,6 +819,7 @@ function openPicker() {
 }
 const photoPicker = document.getElementById('pickp');
 photoPicker.addEventListener('change', () => {
+  pickingSince = 0;
   if (burstAdd && !document.querySelector('.ed.burst')) burstAdd = null;
   if (photoPicker.files.length) upStatus(`picked ${photoPicker.files.length} photo${photoPicker.files.length > 1 ? 's' : ''} · opening…`, null, { hold: 4000 });
   let files = [...photoPicker.files].filter(f => /^image\//.test(f.type) || /\.(jpe?g|png|heic|heif|webp|gif)$/i.test(f.name));
@@ -826,15 +832,15 @@ photoPicker.addEventListener('change', () => {
 // the picker closed without handing anything over (Safari 16.4+ says so). When it was loading first, that's
 // iPadOS failing to prepare the video (often one that's still in iCloud, or a very long/large clip).
 picker.addEventListener('cancel', () => {
-  unstick();
+  pickingSince = 0; unstick();
   upStatus('no videos came through · if the picker was loading, iPadOS couldn\'t prepare that video <i>(still in iCloud, or very large?)</i>', 1, { bad: true, hold: 8000 });
 });
-photoPicker.addEventListener('cancel', () => { unstick(); burstAdd = null; });
+photoPicker.addEventListener('cancel', () => { pickingSince = 0; unstick(); burstAdd = null; });
 // nothing in adding should fail silently: any error shows on the status line and clears stuck states
 addEventListener('error', e => { try { unstick(); upStatus(`something broke · <i>${esc((e.message || 'error').slice(0, 90))}</i>`, 1, { bad: true, hold: 8000 }); } catch (err) {} });
 addEventListener('unhandledrejection', e => { try { unstick(); const m = e.reason && (e.reason.message || e.reason.name) || String(e.reason); upStatus(`something broke · <i>${esc(String(m).slice(0, 90))}</i>`, 1, { bad: true, hold: 8000 }); } catch (err) {} });
 picker.addEventListener('change', () => {
-  unstick();
+  pickingSince = 0; unstick();
   const files = [...picker.files]; picker.value = '';
   // shown right away, so a pick never seems to go nowhere (big videos can take a moment to open)
   if (files.length) upStatus(`picked ${files.length} video${files.length > 1 ? 's' : ''} · opening…`, null);
@@ -983,6 +989,246 @@ async function cutVideo(file, start, len, MP4Box, rot = 0) {
 const fmtSec = t => { if (t < 60) return t + 's'; const r = Math.round(t % 60 * 10) / 10; return `${Math.floor(t / 60)}:${r < 10 ? '0' : ''}${r}`; };
 const fmtMB = n => n >= 1e9 ? (n / 1e9).toFixed(1) + ' GB' : Math.max(.1, n / 1e6).toFixed(n < 1e7 ? 1 : 0) + ' MB';
 
+
+// ================= downscale on add: big (4K) videos are re-encoded to 1080p (or 720p) H.264 =================
+// the kept range only. Video: decoded with WebCodecs where the iPad can (H.264 / HEVC), else played through
+// a hidden <video> in real time; drawn smaller, encoded to H.264. Sound is copied as it is (no re-encode).
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+function rotTurn(m, q, W, H) {
+  q = ((q % 4) + 4) % 4;
+  if (!q) return m;
+  const f = v => v / 65536, a = f(m[0]), b = f(m[1]), c = f(m[3]), d = f(m[4]);
+  const R = [[1, 0, 0, 1], [0, 1, -1, 0], [-1, 0, 0, -1], [0, -1, 1, 0]][q];
+  const A = R[0] * a + R[2] * b, B = R[1] * a + R[3] * b, C = R[0] * c + R[2] * d, D = R[1] * c + R[3] * d;
+  const xs = [0, W * A, H * C, W * A + H * C], ys = [0, W * B, H * D, W * B + H * D];
+  const T = v => Math.round(v * 65536) | 0;
+  return [T(A), T(B), 0, T(C), T(D), 0, T(-Math.min(...xs)), T(-Math.min(...ys)), 0x40000000];
+}
+// a general .mp4 writer: tracks of samples (sizes, durations, cts offsets, keyframes) whose bytes are Blob parts
+function muxMp4(tracks) {
+  const enc = s => [...s].map(c => c.charCodeAt(0));
+  const u32 = n => [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255];
+  const u64 = n => [...u32(Math.floor(n / 4294967296)), ...u32(n >>> 0)];
+  const u16 = n => [(n >> 8) & 255, n & 255];
+  const box = (type, ...parts) => { const body = parts.flat(Infinity); return [...u32(body.length + 8), ...enc(type), ...body]; };
+  const full = (type, v, fl, ...parts) => box(type, v, (fl >> 16) & 255, (fl >> 8) & 255, fl & 255, ...parts);
+  const MTS = 1000, IDENT = [0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x40000000];
+  const runs = arr => { const o = []; for (const x of arr) { const l = o[o.length - 1]; if (l && l[1] === x) l[0]++; else o.push([1, x]); } return o; };
+  for (const T of tracks) {
+    T.mediaDur = T.durs.reduce((a, b) => a + b, 0);
+    T.movDur = Math.round((T.mediaDur - (T.skip || 0)) / T.ts * MTS);
+  }
+  const movDur = Math.max(...tracks.map(T => T.movDur));
+  const trak = (T, idx, offs) => {
+    const vid = T.hdlr === 'vide', n = T.sizes.length;
+    const stts = runs(T.durs), ctos = T.ctos && T.ctos.some(x => x) ? runs(T.ctos) : null;
+    const syncs = T.syncs ? T.syncs.map((k, i) => k ? i + 1 : 0).filter(Boolean) : null;
+    return box('trak',
+      full('tkhd', 0, 3, u32(0), u32(0), u32(idx), u32(0), u32(T.movDur), u32(0), u32(0), u16(0), u16(0), u16(vid ? 0 : 0x100), u16(0),
+        (T.matrix || IDENT).map(u32), u32(vid ? T.w * 65536 : 0), u32(vid ? T.h * 65536 : 0)),
+      box('edts', full('elst', 0, 0, u32(1), u32(T.movDur), u32(T.skip || 0), u16(1), u16(0))),
+      box('mdia',
+        full('mdhd', 0, 0, u32(0), u32(0), u32(T.ts), u32(T.mediaDur), u16(0x55c4), u16(0)),
+        full('hdlr', 0, 0, u32(0), enc(T.hdlr), u32(0), u32(0), u32(0), enc(vid ? 'VideoHandler' : 'SoundHandler'), 0),
+        box('minf', vid ? full('vmhd', 0, 1, u16(0), u16(0), u16(0), u16(0)) : full('smhd', 0, 0, u16(0), u16(0)),
+          box('dinf', full('dref', 0, 0, u32(1), full('url ', 0, 1))),
+          box('stbl', T.stsd,
+            full('stts', 0, 0, u32(stts.length), stts.map(([c, d]) => [u32(c), u32(d)])),
+            ctos ? full('ctts', 1, 0, u32(ctos.length), ctos.map(([c, o]) => [u32(c), u32(o)])) : [],
+            syncs && syncs.length < n ? full('stss', 0, 0, u32(syncs.length), syncs.map(u32)) : [],
+            full('stsc', 0, 0, u32(1), u32(1), u32(1), u32(1)),
+            full('stsz', 0, 0, u32(0), u32(n), T.sizes.map(u32)),
+            full('co64', 0, 0, u32(n), offs.map(u64))))));
+  };
+  const ftyp = box('ftyp', enc('isom'), u32(512), enc('isomiso2avc1mp41'));
+  const moov = offsArr => box('moov',
+    full('mvhd', 0, 0, u32(0), u32(0), u32(MTS), u32(movDur), u32(0x10000), u16(0x100), u16(0), u32(0), u32(0), IDENT.map(u32),
+      u32(0), u32(0), u32(0), u32(0), u32(0), u32(0), u32(tracks.length + 1)),
+    tracks.map((T, i) => trak(T, i + 1, offsArr[i])));
+  const mlen = moov(tracks.map(T => T.sizes.map(() => 0))).length;
+  let pos = ftyp.length + mlen + 16;
+  const offsArr = tracks.map(T => T.sizes.map(z => { const p = pos; pos += z; return p; }));
+  const head = new Uint8Array([...ftyp, ...moov(offsArr), ...u32(1), ...enc('mdat'), ...u64(pos - ftyp.length - mlen)]);
+  return new Blob([head, ...tracks.flatMap(T => T.parts)], { type: 'video/mp4' });
+}
+function avc1Entry(desc, W, H) {
+  const enc = s => [...s].map(c => c.charCodeAt(0));
+  const u32 = n => [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255], u16 = n => [(n >> 8) & 255, n & 255];
+  const box = (type, ...parts) => { const body = parts.flat(Infinity); return [...u32(body.length + 8), ...enc(type), ...body]; };
+  return box('stsd', 0, 0, 0, 0, u32(1), box('avc1', [0, 0, 0, 0, 0, 0], u16(1), u16(0), u16(0), u32(0), u32(0), u32(0), u16(W), u16(H),
+    u32(0x480000), u32(0x480000), u32(0), u16(1), new Array(32).fill(0), u16(0x18), u16(0xffff), box('avcC', [...desc])));
+}
+// reads byte ranges of a big file through one moving window (samples are read roughly in order)
+function rangeReader(file) {
+  let w0 = -1, buf = null;
+  const WIN = 8 << 20;
+  return async (off, len) => {
+    if (len > WIN) return new Uint8Array(await file.slice(off, off + len).arrayBuffer());
+    if (!buf || off < w0 || off + len > w0 + buf.length) { w0 = off; buf = new Uint8Array(await file.slice(off, Math.min(file.size, off + WIN)).arrayBuffer()); }
+    return buf.subarray(off - w0, off - w0 + len);
+  };
+}
+async function openMp4(file, M) {
+  const mp4 = M.createFile(false);
+  let info = null, failed = false;
+  mp4.onReady = i => { info = i; };
+  mp4.onError = () => { failed = true; };
+  let off = 0;
+  while (!info && !failed && off < file.size) {
+    const buf = await file.slice(off, off + (4 << 20)).arrayBuffer();
+    buf.fileStart = off;
+    const next = mp4.appendBuffer(buf);
+    off = next > off ? next : off + buf.byteLength;
+  }
+  if (!info) try { mp4.flush(); } catch (e) {}
+  if (!info || !mp4.moov) throw new Error('not an mp4/mov');
+  const traks = mp4.moov.traks;
+  const vt = traks.find(t => t.mdia.hdlr.handler === 'vide'), at = traks.find(t => t.mdia.hdlr.handler === 'soun');
+  if (!vt) throw new Error('no video track');
+  const raw = async b => new Uint8Array(await file.slice(b.start, b.start + b.size).arrayBuffer());
+  return { mp4, info, vt, at, vs: mp4.getTrackSamplesInfo(vt.tkhd.track_id), as: at ? mp4.getTrackSamplesInfo(at.tkhd.track_id) : [], raw };
+}
+async function pickEncoder(W, H, fps) {
+  if (typeof VideoEncoder === 'undefined') throw new Error('no-encoder');
+  const br = Math.round(Math.min(12e6, W * H * fps * .16));
+  for (const codec of ['avc1.64002a', 'avc1.4d002a', 'avc1.640028', 'avc1.4d0028', 'avc1.42e028', 'avc1.42e01f']) {
+    const c = { codec, width: W, height: H, bitrate: br, framerate: fps, latencyMode: 'realtime', avc: { format: 'avc' } };
+    try { if ((await VideoEncoder.isConfigSupported(c)).supported) return c; } catch (e) {}
+  }
+  throw new Error('no-codec');
+}
+
+async function shrinkVideo(file, start, end, maxLong, rot, M, onProg) {
+  const D = await openMp4(file, M), { vt, vs, info } = D;
+  const vts = vt.mdia.mdhd.timescale;
+  const cw = Math.round((vt.tkhd.width || 0) / 65536) || vs.length && 0, ch = Math.round((vt.tkhd.height || 0) / 65536);
+  const total = vs.length ? (vs[vs.length - 1].dts + vs[vs.length - 1].duration) / vts : 0;
+  end = Math.min(end, total);
+  const fps = Math.min(60, Math.max(10, Math.round(vs.length / (total || 1))));
+  const sh = Math.min(...vs.slice(0, 16).map(x => x.cts));
+  const pt = x => (x.cts - sh) / vts;
+  // the encoder's frames, and where they go
+  const chunks = []; let desc = null, err = null, encoder = null, cfg = null, W = 0, H = 0, cv = null, ctx = null, nOut = 0;
+  const keyEvery = fps;
+  const setup = async (w, h) => {
+    const sc = Math.min(1, maxLong / Math.max(w, h));
+    W = Math.max(2, Math.round(w * sc / 2) * 2); H = Math.max(2, Math.round(h * sc / 2) * 2);
+    cfg = await pickEncoder(W, H, fps);
+    cv = document.createElement('canvas'); cv.width = W; cv.height = H; ctx = cv.getContext('2d');
+    encoder = new VideoEncoder({
+      output: (c, md) => {
+        if (md && md.decoderConfig && md.decoderConfig.description && !desc) {
+          const d = md.decoderConfig.description; desc = new Uint8Array(d.buffer ? d.buffer.slice(d.byteOffset, d.byteOffset + d.byteLength) : d);
+        }
+        const b = new Uint8Array(c.byteLength); c.copyTo(b); chunks.push({ b, ts: c.timestamp, key: c.type === 'key' });
+      },
+      error: e => { err = e; }
+    });
+    encoder.configure(cfg);
+  };
+  const put = (src, t) => {
+    ctx.drawImage(src, 0, 0, W, H);
+    const vf = new VideoFrame(cv, { timestamp: Math.round(t * 1e6) });
+    encoder.encode(vf, { keyFrame: nOut % keyEvery === 0 }); vf.close(); nOut++;
+  };
+  let matrix = vt.tkhd.matrix ? [...vt.tkhd.matrix] : null;
+  let usedDecoder = false;
+
+  // ---- way 1: WebCodecs decode ----
+  const tr = info.tracks.find(t => t.id === vt.tkhd.track_id);
+  const stsd = await D.raw(vt.mdia.minf.stbl.stsd);
+  const findBox = (bytes, fourcc) => {
+    for (let i = 4; i < bytes.length - 4; i++) if (String.fromCharCode(bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]) === fourcc) {
+      const sz = (bytes[i - 4] << 24 | bytes[i - 3] << 16 | bytes[i - 2] << 8 | bytes[i - 1]) >>> 0; return bytes.slice(i + 4, i - 4 + sz);
+    }
+    return null;
+  };
+  const description = findBox(stsd, 'avcC') || findBox(stsd, 'hvcC');
+  const dcfg = tr && description && { codec: tr.codec, codedWidth: cw || tr.video.width, codedHeight: ch || tr.video.height, description };
+  let canDecode = false;
+  try { canDecode = typeof VideoDecoder !== 'undefined' && dcfg && (await VideoDecoder.isConfigSupported(dcfg)).supported; } catch (e) {}
+  if (canDecode) {
+    try {
+      await setup(dcfg.codedWidth, dcfg.codedHeight);
+      // keep the turn: frames come out as coded, the matrix still says how to show them (moved to the new size)
+      const sc = W / dcfg.codedWidth;
+      if (matrix) { matrix[6] = Math.round(matrix[6] * sc); matrix[7] = Math.round(matrix[7] * sc); }
+      let derr = null;
+      const dec = new VideoDecoder({
+        output: f => { const t = f.timestamp / 1e6; try { if (t >= start - 1e-3 && t < end - 1e-3 && !err) put(f, t - start); } finally { f.close(); } },
+        error: e => { derr = e; }
+      });
+      dec.configure(dcfg);
+      let i0 = 0;
+      for (let i = 0; i < vs.length; i++) { if (pt(vs[i]) > start + 1e-3) break; if (vs[i].is_sync) i0 = i; }
+      const read = rangeReader(file);
+      for (let i = i0; i < vs.length; i++) {
+        const x = vs[i];
+        if (x.dts / vts - sh / vts > end + 1) break;
+        const data = await read(x.offset, x.size);
+        dec.decode(new EncodedVideoChunk({ type: x.is_sync ? 'key' : 'delta', timestamp: Math.round(pt(x) * 1e6), duration: Math.round(x.duration / vts * 1e6), data }));
+        while ((dec.decodeQueueSize > 6 || encoder.encodeQueueSize > 6) && !derr && !err) await sleep(2);
+        if (derr || err) throw derr || err;
+        if (i % 15 === 0) onProg && onProg(Math.min(.98, (pt(x) - start) / (end - start)));
+      }
+      await dec.flush(); dec.close();
+      if (derr) throw derr;
+      usedDecoder = true;
+    } catch (e) {
+      console.warn('decoder path failed, playing it through instead', e);
+      try { encoder && encoder.close(); } catch (e2) {}
+      chunks.length = 0; desc = null; err = null; nOut = 0; matrix = vt.tkhd.matrix ? [...vt.tkhd.matrix] : null;
+    }
+  }
+  // ---- way 2: play it through a hidden <video> (real time), drawing each new frame ----
+  if (!usedDecoder) {
+    const v = document.createElement('video');
+    v.muted = true; v.playsInline = true; v.setAttribute('playsinline', ''); v.preload = 'auto';
+    const url = URL.createObjectURL(file); v.src = url;
+    try {
+      await new Promise((res, rej) => { v.onloadedmetadata = res; v.onerror = () => rej(new Error('cannot play')); setTimeout(() => rej(new Error('metadata timeout')), 20000); });
+      await setup(v.videoWidth, v.videoHeight);          // already turned the way it shows
+      matrix = null;
+      v.currentTime = start;
+      await new Promise(r => { v.onseeked = r; setTimeout(r, 3000); });
+      if (typeof v.requestVideoFrameCallback !== 'function') throw new Error('no frame callback');
+      await new Promise((res, rej) => {
+        let last = -1;
+        const cb = (now, md) => {
+          const t = md.mediaTime;
+          if (err) return rej(err);
+          if (t >= end - 1e-3 || v.ended) { v.pause(); return res(); }
+          if (t >= start - 1e-3 && t !== last) { last = t; put(v, t - start); onProg && onProg(Math.min(.98, (t - start) / (end - start))); }
+          v.requestVideoFrameCallback(cb);
+        };
+        v.requestVideoFrameCallback(cb);
+        v.onended = () => res();
+        v.play().catch(rej);
+      });
+    } finally { v.pause(); v.removeAttribute('src'); v.load(); URL.revokeObjectURL(url); }
+  }
+  await encoder.flush(); encoder.close();
+  if (err) throw err;
+  if (!desc || !chunks.length) throw new Error('no output');
+  chunks.sort((a, b) => a.ts - b.ts);
+  const VTS = 90000, vd = chunks.map((c, i) => Math.max(1, Math.round(((i + 1 < chunks.length ? chunks[i + 1].ts : c.ts + 1e6 / fps) - c.ts) / 1e6 * VTS)));
+  const tracks = [{ hdlr: 'vide', ts: VTS, stsd: avc1Entry(desc, W, H), sizes: chunks.map(c => c.b.length), durs: vd,
+    syncs: chunks.map(c => c.key), parts: chunks.map(c => c.b), w: W, h: H,
+    matrix: rot ? rotTurn(matrix || [0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x40000000], rot, W, H) : matrix }];
+  // ---- the sound, copied ----
+  if (D.at && D.as.length) {
+    const ats = D.at.mdia.mdhd.timescale, ash = D.as[0].cts;
+    const ak = D.as.filter(x => { const t = (x.cts - ash) / ats; return t + x.duration / ats > start && t < end; });
+    if (ak.length) {
+      const first = (ak[0].cts - ash) / ats;
+      tracks.push({ hdlr: 'soun', ts: ats, stsd: [...await D.raw(D.at.mdia.minf.stbl.stsd)], sizes: ak.map(x => x.size), durs: ak.map(x => x.duration),
+        parts: ak.map(x => file.slice(x.offset, x.offset + x.size)), skip: Math.max(0, Math.round((start - first) * ats)) });
+    }
+  }
+  onProg && onProg(1);
+  return muxMp4(tracks);
+}
+
 // ---- upload editor: every new video opens in a preview with crop + length before it's added ----
 // the length is cut for real (lossless, from the keyframe at/before the start), so storage only holds
 // what you keep; the crop is kept as the video's crop setting.
@@ -1005,6 +1251,25 @@ function openUploadEd(file, idx, total) {
       const crop = (c.w > 0.995 && c.h > 0.995) ? null : { ...c };
       let out = file, trim = null;
       const whole = !dur || (t.start < .05 && t.end > dur - .05);
+      // too big (4K etc.)? re-encode the kept range smaller; the sound is copied as it is
+      const u = uni(), maxLong = u.upMax === 720 ? 1280 : u.upMax === 1080 ? 1920 : 0;
+      const big = maxLong && Math.max(S.v.videoWidth || 0, S.v.videoHeight || 0) > maxLong + 8;
+      if (big) {
+        try {
+          const M = await loadMp4Box(), len = (whole ? dur : t.end) - (whole ? 0 : t.start);
+          const lab = `making it ${u.upMax}p <i>${esc(fmtSec(+len.toFixed(1)))}${total > 1 ? ' · ' + (idx + 1) + ' of ' + total : ''}</i>`;
+          upStatus(lab, 0);
+          const b = await shrinkVideo(file, whole ? 0 : t.start, whole ? dur : t.end, maxLong, rot, M, f => { upStatus(lab, f); ok2.textContent = `${Math.round(f * 100)}%`; });
+          const nm = file.name.replace(/\.[^.]*$/, '') + '.mp4';
+          const out2 = new File([b], blobs.has(nm) && nm !== file.name ? file.name : nm, { type: 'video/mp4', lastModified: file.lastModified });
+          upStatus(`${u.upMax}p ✓ <i>${esc(fmtMB(file.size))} → ${esc(fmtMB(b.size))}</i>`, 1, { hold: 2500 });
+          S.close(); finish({ file: out2, crop, trim: null });
+          return;
+        } catch (e) {
+          console.warn('downscale failed', e);
+          upStatus(`couldn't make it smaller · adding it full size <i>${esc((e && e.message) || '')}</i>`, 1, { bad: true, hold: 6000 });
+        }
+      }
       if (!whole || rot) {
         trim = whole ? null : { start: +t.start.toFixed(2), end: +t.end.toFixed(2) };
         try {
@@ -3005,7 +3270,7 @@ function resetAll() {
 /* ================= self-update ================= */
 // Bump BUILD whenever the page changes. On launch / when the app comes back to the
 // foreground it checks the live copy (skipping every cache) and reloads if it's newer.
-const BUILD = '2026-12-10-194728';
+const BUILD = '2026-12-10-195544';
 async function checkForUpdate() {
   try {
     if (!/^https?:/.test(location.protocol)) return;
@@ -3015,14 +3280,21 @@ async function checkForUpdate() {
     const m = (await res.text()).match(/^const BUILD = '([^']+)';/m);
     if (!m || m[1] === BUILD) return;
     const go = () => location.replace(url + '?v=' + encodeURIComponent(m[1]));
-    if (!wins.length && !editing) go();
+    // never in the middle of adding: coming back from the picker used to land here and reload the page,
+    // throwing the picked video away. Wait until nothing is open, picking, editing or saving.
+    const calm = () => !wins.length && !editing && !edOpen && !addBusy();
+    if (calm()) go();
     else {
-      // wait until nothing is open so nothing gets cut off mid-play
-      const wait = setInterval(() => { if (!wins.length && !editing) { clearInterval(wait); go(); } }, 2000);
+      const wait = setInterval(() => { if (calm()) { clearInterval(wait); go(); } }, 2000);
     }
   } catch (err) {}
 }
 checkForUpdate();
+try {
+  const was = localStorage.getItem('phantas-build');
+  if (was && was !== BUILD) setTimeout(() => upStatus(`updated ✓ <i>${BUILD.slice(5, 10)} ${BUILD.slice(11, 13)}:${BUILD.slice(13, 15)}</i>`, 1, { noBar: true, hold: 2600 }), 900);
+  localStorage.setItem('phantas-build', BUILD);
+} catch (err) {}
 document.addEventListener('visibilitychange', () => { if (!document.hidden) checkForUpdate(); });
 addEventListener('pageshow', e => { if (e.persisted) checkForUpdate(); });
 
@@ -3797,7 +4069,7 @@ function openPlayback(it) {
 
 /* ================= universal adjustments (per database, layered over each video's own edits) ================= */
 const UNI_DEF = { autoEnd: false, autoStart: false, cutStart: 0, cutEnd: 0, maxLen: 0, ratio: 0, mode: 'off', crt: 0, crtCurve: 50, crtRes: 480, crtFx: 0,
-                  look: 'none', bri: 100, con: 100, sat: 100, hue: 0, blend: 'normal', corners: 0, upCut: 0 };
+                  look: 'none', bri: 100, con: 100, sat: 100, hue: 0, blend: 'normal', corners: 0, upCut: 0, upMax: 1080 };
 const LOOKS = {
   none: '', mono: 'grayscale(1)', noir: 'grayscale(1) contrast(1.45) brightness(.9)',
   faded: 'contrast(.82) saturate(.7) brightness(1.08)', warm: 'sepia(.3) saturate(1.25) hue-rotate(-10deg)',
@@ -4043,6 +4315,7 @@ function openUniversal() {
   row('cut black starts', toggle('autoStart'));
   row('cut off start', chips('cutStart', [['off', 0], ['.5s', .5], ['1s', 1], ['2s', 2], ['3s', 3]]), 'shaves this off the start of every video');
   row('cut off end', chips('cutEnd', [['off', 0], ['.5s', .5], ['1s', 1], ['2s', 2], ['3s', 3], ['4s', 4], ['5s', 5]]), 'shaves this off the end of every video');
+  row('size on upload', chips('upMax', [['full', 0], ['1080p', 1080], ['720p', 720]]), 'bigger videos (4K) are made this size when added · lighter to store & play · the sound is kept as it is');
   row('cut on upload', slider('upCut', 0, 120, 's', .5), 'where the length starts in the upload editor · drag to any length · all the way left = the whole video');
   row('max length', chips('maxLen', [['off', 0], ['3s', 3], ['5s', 5], ['10s', 10], ['15s', 15], ['30s', 30]]), 'loops the first part');
   section('layout');

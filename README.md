@@ -67,3 +67,13 @@ Tapping to add (lock screen, empty list, long-press, the add buttons) opens two 
 ## Upload status
 
 A thin line at the top says what's happening with every add: picked → editing → preparing → saving (with a progress line, estimated from how fast the last saves went) → "added ✓" with how much storage is used. When a save fails it says why in red (e.g. storage is full); a different video whose name is already taken gets its own name instead of silently counting as already added, and picking something that's already there says so.
+
+## Size on upload (4K → 1080p)
+
+Saturn → length → "size on upload": full / 1080p (default) / 720p. When you add a video bigger than that (4K from an iPhone), the kept range is re-encoded smaller as H.264 on the iPad, with the sound copied untouched and the rotation kept. It decodes with WebCodecs where the iPad supports the codec; otherwise it plays the clip through once in the background (real time) and records the frames. The status line shows the progress and the size before → after. If it can't, it adds the video full size and says so.
+
+## Updates never interrupt adding
+
+The app reloads itself when a newer version is published, but never while a picker is open, an editor is up, or videos are saving (coming back from the picker used to trigger the reload and drop the picked video). After an update it says "updated ✓" with the version time.
+
+Tip for long / 4K videos from Photos: in the picker, the options button lets you set Format from Automatic to Current, which skips iPadOS's own compression step (slow, and it can fail silently on long clips).
