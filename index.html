@@ -745,14 +745,21 @@ async function saveFiles(files) {
   }
 }
 async function loadStored() {
-  try {
-    const db = await idb();
+  const all = async name => {
+    const db = await idb(name);
     return await new Promise((res, rej) => {
       const r = db.transaction('videos').objectStore('videos').getAll();
-      r.onsuccess = () => res(r.result.sort((a, b) => a.added - b.added));
-      r.onerror = () => rej(r.error);
+      r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
     });
-  } catch (err) { return []; }
+  };
+  let out = [];
+  try { out = await all(IDB_NAME); } catch (err) {}
+  // a clean-up that hasn't finished yet: the rest are still in the old store
+  try {
+    const from = localStorage.getItem('phantas-idb-from');
+    if (from && from !== IDB_NAME) { const have = new Set(out.map(r => r.name)); for (const r of await all(from)) if (!have.has(r.name)) out.push(r); }
+  } catch (err) {}
+  return out.sort((a, b) => a.added - b.added);
 }
 
 // iPadOS anchors its Photo Library / Take Video / Choose Files menu to the file input itself; a hidden
@@ -1292,58 +1299,65 @@ async function shrinkAll(maxP, show = () => {}) {
 }
 
 
-// ---- clean up storage: copy every video (as it is now: small copies, and 4Ks not converted yet) into a
-// brand-new store, one at a time as plain whole files, then delete the old store and anything left over.
-// Deleting a store is what makes Safari let go of the bloat. Then the app reloads from the new store.
+// ---- clean up storage: move every video (as it is now) into a brand-new store, one at a time, removing each
+// from the old store as soon as it's safely copied (so it never needs much free space). It can stop and carry
+// on later: until it's done, the app reads from both. At the end the old store is deleted, which is what makes
+// Safari let go of the bloat, and the app reloads.
 let rebuilding = false;
+const errText = e => e ? `${e.name && e.name !== 'Error' ? e.name + ': ' : ''}${e.message || ''}`.trim() || String(e) : 'storage refused it (full?)';
 async function rebuildStorage(show = () => {}) {
   if (rebuilding || shrinking) return;
   rebuilding = true;
   const say = (html, f, opts) => { upStatus(html, f, opts); show(html.replace(/<[^>]+>/g, ''), f); };
-  const oldName = IDB_NAME, newName = 'phantas-' + Date.now();
+  let from = localStorage.getItem('phantas-idb-from'), to = IDB_NAME;
+  if (!from || from === to) { from = IDB_NAME; to = 'phantas-' + Date.now(); }
+  let n = 0, total = 0, step = 'starting';
+  const reqP = r => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+  const txP = tx => new Promise((res, rej) => { tx.oncomplete = res; tx.onerror = () => rej(tx.error); tx.onabort = () => rej(tx.error); });
+  const del = name => new Promise(res => { const r = indexedDB.deleteDatabase(name); r.onsuccess = r.onerror = r.onblocked = () => res(); setTimeout(res, 8000); });
   try {
     const before = await storageLine();
     say('getting ready…', null);
-    // half-made stores from an earlier try that didn't finish
-    const del0 = name => new Promise(res => { const r = indexedDB.deleteDatabase(name); r.onsuccess = r.onerror = r.onblocked = () => res(); setTimeout(res, 8000); });
-    try { for (const d of (await indexedDB.databases()) || []) if (d.name && /^phantas-\d+$/.test(d.name) && d.name !== oldName) await del0(d.name); } catch (e) {}
-    const oldDb = await idb(oldName);
-    const keys = await new Promise((res, rej) => { const r = oldDb.transaction('videos').objectStore('videos').getAllKeys(); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
-    const newDb = await idb(newName);
-    let n = 0;
+    step = 'opening storage';
+    const oldDb = await idb(from), newDb = await idb(to);
+    // from here new saves go to the new store, and the app reads both until this finishes
+    localStorage.setItem('phantas-idb-from', from); localStorage.setItem('phantas-idb', to); IDB_NAME = to;
+    const keys = await reqP(oldDb.transaction('videos').objectStore('videos').getAllKeys());
+    total = keys.length;
     for (const k of keys) {
-      say(`copying <i>${n + 1} of ${keys.length} · ${esc(titleFor(k))}</i>`, n / keys.length);
-      const rec = await new Promise((res, rej) => { const r = oldDb.transaction('videos').objectStore('videos').get(k); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
-      if (!rec || !rec.blob) { n++; continue; }
-      // each stored video is one whole file; the new store writes its own copy (no big read into memory)
-      const fresh = rec.blob;
-      await new Promise((res, rej) => {
-        const tx = newDb.transaction('videos', 'readwrite');
-        tx.objectStore('videos').put({ ...rec, blob: fresh, size: fresh.size });
-        tx.oncomplete = res; tx.onerror = () => rej(tx.error); tx.onabort = () => rej(tx.error);
-      });
+      step = `copying ${n + 1} of ${total}`;
+      say(`moving <i>${n + 1} of ${total} · ${esc(titleFor(k))}</i>`, n / Math.max(1, total));
+      const have = await reqP(newDb.transaction('videos').objectStore('videos').count(k));
+      if (!have) {
+        const rec = await reqP(oldDb.transaction('videos').objectStore('videos').get(k));
+        if (rec && rec.blob) {
+          const put = async blob => { const tx = newDb.transaction('videos', 'readwrite'); tx.objectStore('videos').put({ ...rec, blob, size: blob.size }); await txP(tx); };
+          // a plain copy in memory for normal sizes (Safari can refuse a stored file passed straight back in),
+          // the stored file itself for very big ones; each falls back to the other once
+          const small = rec.blob.size < 160e6;
+          try { await put(small ? new Blob([await rec.blob.arrayBuffer()], { type: rec.blob.type || 'video/mp4' }) : rec.blob); }
+          catch (e1) { console.warn('copy try 1', k, e1); await put(small ? rec.blob : new Blob([await rec.blob.arrayBuffer()], { type: rec.blob.type || 'video/mp4' })); }
+        }
+      }
+      // safely in the new store: let the old copy go now, so the space comes back as it goes
+      step = `freeing ${n + 1} of ${total}`;
+      { const tx = oldDb.transaction('videos', 'readwrite'); tx.objectStore('videos').delete(k); await txP(tx); }
       n++;
       await sleep(0);
     }
-    // check the copy before letting go of anything
-    const count = await new Promise((res, rej) => { const r = newDb.transaction('videos').objectStore('videos').count(); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
-    if (count < keys.length) throw new Error(`only ${count} of ${keys.length} copied, kept the old store`);
-    localStorage.setItem('phantas-idb', newName); IDB_NAME = newName;
-    oldDb.close(); newDb.close();
+    step = 'deleting the old store';
     say('deleting the old store…', 1);
-    const del = name => new Promise(res => { const r = indexedDB.deleteDatabase(name); r.onsuccess = r.onerror = r.onblocked = () => res(); setTimeout(res, 8000); });
-    await del(oldName);
-    // leftovers from earlier tries
-    try { for (const d of (await indexedDB.databases()) || []) if (d.name && /^phantas/.test(d.name) && d.name !== newName) await del(d.name); } catch (e) {}
+    oldDb.close(); newDb.close();
+    await del(from);
+    try { for (const d of (await indexedDB.databases()) || []) if (d.name && /^phantas/.test(d.name) && d.name !== to) await del(d.name); } catch (e) {}
+    localStorage.removeItem('phantas-idb-from');
     const after = await storageLine();
-    say(`clean ✓ <i>${keys.length} videos kept · ${esc(before)} → ${esc(after)}</i> · reloading`, 1, { hold: 4000 });
+    say(`clean ✓ <i>${total} videos kept · ${esc(before)} → ${esc(after)}</i> · reloading`, 1, { hold: 4000 });
     await sleep(2500);
     location.reload();
   } catch (e) {
-    console.warn('rebuild failed', e);
-    // keep using the old store; drop the half-made new one
-    try { indexedDB.deleteDatabase(newName); } catch (e2) {}
-    say(`couldn't clean up · ${esc((e && e.message) || 'error')} <i>(nothing was lost)</i>`, 1, { bad: true, hold: 9000 });
+    console.warn('rebuild stopped', step, e);
+    say(`stopped while ${esc(step)} · ${esc(errText(e))} · tap again to carry on <i>(nothing lost)</i>`, 1, { bad: true, hold: 12000 });
   } finally { rebuilding = false; }
 }
 
@@ -3388,7 +3402,7 @@ function resetAll() {
 /* ================= self-update ================= */
 // Bump BUILD whenever the page changes. On launch / when the app comes back to the
 // foreground it checks the live copy (skipping every cache) and reloads if it's newer.
-const BUILD = '2026-12-10-202609';
+const BUILD = '2026-12-10-203121';
 async function checkForUpdate() {
   try {
     if (!/^https?:/.test(location.protocol)) return;

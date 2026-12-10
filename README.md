@@ -80,6 +80,6 @@ Tip for long / 4K videos from Photos: in the picker, the options button lets you
 
 ## Clean up storage
 
-Saturn → length → "clean up storage" (tap twice). Copies every stored video, exactly as it is now (converted small copies and 4Ks not converted yet), into a brand-new store one at a time, checks the count, then deletes the old store and any leftovers and reloads. Deleting the store is what makes Safari let go of space. If anything fails it keeps using the old store (nothing is lost).
+Saturn → length → "clean up storage" (tap twice). Moves every stored video, exactly as it is now (converted small copies and 4Ks not converted yet), into a brand-new store one at a time, removing each from the old store as soon as it is safely copied (so it needs little free space). If it stops (full storage, closing the app) it says where and why, and tapping again carries on; until it finishes the app reads both stores, so nothing goes missing. At the end it deletes the old store and any leftovers (that is what makes Safari let go of space) and reloads.
 
 Why it was needed: cuts and conversions used to save a video as thousands of small slices of the original file, and Safari could copy the whole original for each slice (a few GB of videos became 100+ GB of website data). Cuts now copy one continuous range, and conversions write plain in-memory buffers.
