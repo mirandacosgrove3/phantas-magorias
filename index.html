@@ -851,7 +851,9 @@ let mp4boxP = null;
 function loadMp4Box() {
   return mp4boxP || (mp4boxP = new Promise((res, rej) => {
     const sc = document.createElement('script'); sc.src = 'mp4box.min.js';
-    sc.onload = () => res(window.MP4Box); sc.onerror = () => { mp4boxP = null; rej(new Error('mp4box')); };
+    const t = setTimeout(() => { mp4boxP = null; rej(new Error('the converter didn\'t load (offline?)')); }, 20000);
+    sc.onload = () => { clearTimeout(t); res(window.MP4Box); };
+    sc.onerror = () => { clearTimeout(t); mp4boxP = null; rej(new Error('the converter didn\'t load (offline?)')); };
     document.head.append(sc);
   }));
 }
@@ -1232,12 +1234,15 @@ async function shrinkVideo(file, start, end, maxLong, rot, M, onProg) {
 
 // ---- make the videos already in this list the upload size (one at a time, in the background) ----
 let shrinking = false;
-async function shrinkAll(maxP) {
+async function shrinkAll(maxP, show = () => {}) {
   if (shrinking) return;
   shrinking = true;
+  const say = (html, f, opts) => { upStatus(html, f, opts); show(html.replace(/<[^>]+>/g, ''), f); };
+  say(`getting ready…`, null);
   const maxLong = maxP === 720 ? 1280 : 1920;
   const names = curDb().items.map(e => e.name).filter(n => blobs.has(n));
-  let M; try { M = await loadMp4Box(); } catch (e) { shrinking = false; upStatus('couldn\'t load the converter', 1, { bad: true, hold: 5000 }); return; }
+  let M; try { M = await loadMp4Box(); } catch (e) { shrinking = false; say(`couldn't start · ${esc(e.message)}`, 1, { bad: true, hold: 8000 }); return; }
+  if (!names.length) { shrinking = false; say('no stored videos in this list', 1, { hold: 4000 }); return; }
   let done = 0, skipped = 0, failed = 0, before = 0, after = 0;
   try {
     const db = await idb();
@@ -1245,14 +1250,14 @@ async function shrinkAll(maxP) {
       const name = names[i], b = blobs.get(name);
       if (!b) continue;
       const lab = `making ${maxP}p <i>${i + 1} of ${names.length} · ${esc(titleFor(name))}</i>`;
-      upStatus(lab, i / names.length);
+      say(`reading <i>${i + 1} of ${names.length} · ${esc(titleFor(name))}</i>`, i / names.length);
       try {
         const blob = await (await fetch(b.src)).blob();
         // small enough already? (only the header is read for this)
         const D = await openMp4(blob, M);
         const w = Math.round((D.vt.tkhd.width || 0) / 65536), h = Math.round((D.vt.tkhd.height || 0) / 65536);
         if (Math.max(w, h) <= maxLong + 8) { skipped++; continue; }
-        const out = await shrinkVideo(blob, 0, 1e9, maxLong, 0, M, f => upStatus(lab, (i + f) / names.length));
+        const out = await shrinkVideo(blob, 0, 1e9, maxLong, 0, M, f => say(lab, (i + f) / names.length));
         await new Promise((res, rej) => {
           const tx = db.transaction('videos', 'readwrite'), st = tx.objectStore('videos');
           const g = st.get(name);
@@ -1267,7 +1272,7 @@ async function shrinkAll(maxP) {
   } finally { shrinking = false; }
   items = itemsFromDb();
   const st = await storageLine();
-  upStatus(`${maxP}p: ${done} made smaller${done ? ` <i>${esc(fmtMB(before))} → ${esc(fmtMB(after))}</i>` : ''}${skipped ? ` · ${skipped} already small` : ''}${failed ? ` · ${failed} couldn't` : ''}${st ? ` <i>· ${st}</i>` : ''}`,
+  say(`${maxP}p: ${done} made smaller${done ? ` <i>${esc(fmtMB(before))} → ${esc(fmtMB(after))}</i>` : ''}${skipped ? ` · ${skipped} already small` : ''}${failed ? ` · ${failed} couldn't` : ''}${st ? ` <i>· ${st}</i>` : ''}`,
     1, { bad: !!failed && !done, hold: 7000 });
 }
 
@@ -3312,7 +3317,7 @@ function resetAll() {
 /* ================= self-update ================= */
 // Bump BUILD whenever the page changes. On launch / when the app comes back to the
 // foreground it checks the live copy (skipping every cache) and reloads if it's newer.
-const BUILD = '2026-12-10-200409';
+const BUILD = '2026-12-10-201436';
 async function checkForUpdate() {
   try {
     if (!/^https?:/.test(location.protocol)) return;
@@ -4368,8 +4373,11 @@ function openUniversal() {
       shrinkB.textContent = `tap again · re-encodes every big video in this list to ${p}p (replaces them, can't undo)`;
       return;
     }
-    armed = 0; shrinkB.textContent = 'working… (see the top line)';
-    shrinkAll(p).then(() => { shrinkB.textContent = 'make the videos already here that size'; });
+    armed = 0; shrinkB.textContent = 'working…';
+    // the progress shows right on the button too (and on the top line)
+    shrinkAll(p, (txt, f) => { if (shrinkB.isConnected) shrinkB.textContent = f != null && f < 1 ? `${txt} · ${Math.round(f * 100)}%` : txt; })
+      .catch(e => { upStatus(`stopped · ${esc((e && e.message) || 'error')}`, 1, { bad: true, hold: 8000 }); })
+      .finally(() => { shrinking = false; setTimeout(() => { if (shrinkB.isConnected) shrinkB.textContent = 'make the videos already here that size'; }, 6000); });
   });
   row('', shrinkB, 'one at a time in the background · crops, trims & titles stay');
   row('cut on upload', slider('upCut', 0, 120, 's', .5), 'where the length starts in the upload editor · drag to any length · all the way left = the whole video');
