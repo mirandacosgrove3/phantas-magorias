@@ -2399,7 +2399,7 @@ function resetAll() {
 /* ================= self-update ================= */
 // Bump BUILD whenever the page changes. On launch / when the app comes back to the
 // foreground it checks the live copy (skipping every cache) and reloads if it's newer.
-const BUILD = '2026-12-10-182925';
+const BUILD = '2026-12-10-183209';
 async function checkForUpdate() {
   try {
     if (!/^https?:/.test(location.protocol)) return;
@@ -4203,7 +4203,7 @@ for (const t of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'cl
    publishes it with a GitHub token that lives only on the owner's iPad. */
 const CONFIG_DEF = {
   lock: { mode: 'empty', phrases: ['upload a video to continue', 'upload a video for access', 'upload a video to unlock'],
-          size: 100, pace: 100, line: true, visuals: true, drift: 100 },
+          size: 100, pace: 100, line: true, visuals: true, drift: 100, overlap: 100 },
   app: {}
 };
 let CONFIG = JSON.parse(JSON.stringify(CONFIG_DEF));
@@ -4304,15 +4304,22 @@ function lvLoad(c) {
   const it = lvPick();
   c.it = it; c.ar = 16 / 9;
   c.v.style.mixBlendMode = LOCK_BLENDS[Math.random() * LOCK_BLENDS.length | 0];
-  c.speed = 1 + (Math.random() - .5) * .36;                         // ±18%
+  const ov = (CONFIG.lock.overlap ?? 100) / 100;
+  c.speed = 1 + (Math.random() - .5) * .7 * Math.max(.3, ov);        // up to ±35%: they pass through each other
+  c.dy = (Math.random() - .5) * .3 * ov;                              // a little up or down out of the lane
+  c.v.style.zIndex = Math.random() * 20 | 0;
   c.ph = Math.random() * 6.3; c.wob = .05 + Math.random() * .07;     // a slow breathing on top of that
   c.v.src = it.src;
   c.v.play().catch(() => {});
 }
+// how much of a clip the next one in its lane covers when it comes in (10–65% at the default)
+const lvOverlap = () => { const o = (CONFIG.lock.overlap ?? 100) / 100; return Math.min(.85, o * (.1 + Math.random() * .55)) - (o ? 0 : .15); };
 function lvLayout() {
-  const H = innerHeight, gap = H * .03, mid = H * .14;              // a clear band around the text
-  const zone = (H - mid) / 2 - gap * 1.5, lh = (zone - gap) / 2;
-  const tops = [gap, gap * 2 + lh, H / 2 + mid / 2 + gap * .5, H / 2 + mid / 2 + gap * 1.5 + lh];
+  const H = innerHeight, gap = H * .03, mid = H * .2;               // a clear band around the text (room for the jitter)
+  const ov = Math.min(2, (CONFIG.lock.overlap ?? 100) / 100);
+  const zone = (H - mid) / 2 - gap, share = .3 * ov;                   // the two lanes in a zone overlap by this much
+  const lh = zone / (2 - share), step = lh * (1 - share);
+  const tops = [gap * .5, gap * .5 + step, H / 2 + mid / 2 + gap * .5, H / 2 + mid / 2 + gap * .5 + step];
   LV.lanes.forEach((L, i) => { L.y = tops[i]; L.h = lh; });
 }
 function lvStart() {
@@ -4323,7 +4330,8 @@ function lvStart() {
   LV.lanes = [0, 1, 2, 3].map(i => ({ dir: i % 2 ? 1 : -1, base: .85 + Math.random() * .3, clips: [] }));
   lvLayout();
   // enough clips to keep each lane full, at most 4 a lane (16 playing at once is about what an iPad decodes smoothly)
-  const W = innerWidth, per = Math.min(4, Math.ceil(W / (LV.lanes[0].h * 1.6)) + 1);
+  const ovl = (CONFIG.lock.overlap ?? 100) / 100;
+  const W = innerWidth, per = Math.min(5, Math.ceil(W / (LV.lanes[0].h * 1.6 * (1 - .35 * Math.min(1.5, ovl)))) + 1);
   for (const L of LV.lanes) {
     let x = -Math.random() * L.h;
     for (let k = 0; k < per; k++) {
@@ -4338,7 +4346,7 @@ function lvStart() {
       v.addEventListener('timeupdate', () => { const tr = c.it && c.it.trim; if (tr && v.currentTime >= tr.end - .05) try { v.currentTime = tr.start; } catch (e) {} });
       lvLoad(c);
       lock.vis.append(v); L.clips.push(c);
-      x += L.h * c.ar + L.h * (.1 + Math.random() * .4);
+      x += L.h * c.ar * (1 - lvOverlap());
     }
   }
   lock.vis.classList.add('on');
@@ -4357,12 +4365,12 @@ function lvTick(now) {
         // off the far edge: comes back in behind the last one in the lane, with the next video
         const back = Math.min(...L.clips.filter(o => o !== c).map(o => o.x), W);
         lvLoad(c);
-        c.x = Math.min(-L.h * c.ar, back - L.h * c.ar - L.h * (Math.random() * .5 - .15));
+        c.x = Math.min(-L.h * c.ar * .4, back - L.h * c.ar * (1 - lvOverlap()));
       }
       // lanes going the other way are the same motion, mirrored
       const sx = L.dir > 0 ? c.x : W - c.x - w;
       c.v.style.width = w + 'px'; c.v.style.height = L.h + 'px';
-      c.v.style.transform = `translate3d(${sx.toFixed(1)}px,${L.y.toFixed(1)}px,0)`;
+      c.v.style.transform = `translate3d(${sx.toFixed(1)}px,${(L.y + c.dy * L.h).toFixed(1)}px,0)`;
     }
   }
   LV.raf = requestAnimationFrame(lvTick);
@@ -4487,6 +4495,7 @@ function openOwner() {
   row('rainbow line', toggle(L, 'line'), 'the little line between phrases');
   row('drifting videos', toggle(L, 'visuals'), 'the videos in the open list slide by above & below the text');
   row('drift speed', slider(L, 'drift', 30, 300, '%'), 'how fast they slide');
+  row('overlap', slider(L, 'overlap', 0, 200, '%'), 'how much they slide over each other · 0 = side by side');
   row('preview', btn('show the lock screen', () => { lockShow(true); }), 'leave it by triple-tapping toward the bottom-right');
 
   sec("everyone's app");
