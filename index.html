@@ -502,6 +502,34 @@
   html.tvlift #list { z-index: 95001; }
   html.tvlift .t .txt { text-shadow: none !important; }
 
+  /* ---- lock / start screen ---- */
+  #lock { position: fixed; inset: 0; z-index: 260000; background: #000; display: none; opacity: 0; transition: opacity .6s ease;
+          touch-action: none; -webkit-user-select: none; user-select: none; }
+  #lock.on { display: block; } #lock.show { opacity: 1; }
+  #lock .lock-visual { position: absolute; inset: 0; pointer-events: none; }        /* reserved for the visuals to come */
+  #lock .lock-mid { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); text-align: center; white-space: nowrap; }
+  #lock .lock-row { min-height: 1.4em; }
+  #lock .lock-txt { font: 300 var(--ls, 13px)/1.4 "Helvetica Neue", Helvetica, Arial, sans-serif; color: #fff; letter-spacing: .03em; }
+  #lock .lock-caret { display: inline-block; width: 1px; height: 1em; margin-left: 3px; vertical-align: -.12em; background: rgba(255,255,255,.65);
+                      animation: lockblink 1.05s steps(2) infinite; }
+  @keyframes lockblink { 50% { opacity: 0; } }
+  #lock .lock-line { height: 1.5px; width: 0; margin: 9px auto 0; background-size: 200% 100%; border-radius: 1px;
+                     box-shadow: 0 0 8px rgba(255,255,255,.25); animation: lockhue 2.6s linear infinite;
+                     transition: width .55s cubic-bezier(.3,1.35,.45,1); }
+  @keyframes lockhue { to { background-position: -200% 0; } }
+  #lock.drop .lock-line { width: 90px !important; }
+  #lock.out .lock-line { transition: width .9s cubic-bezier(.6,0,.2,1); }
+  #lock.out .lock-caret { opacity: 0; }
+  #lock .lock-card { font: 300 var(--ls, 13px)/2 "Helvetica Neue", Helvetica, Arial, sans-serif; color: rgba(255,255,255,.75); }
+  #lock .lock-card div { opacity: 0; animation: lockcard .6s ease forwards; }
+  #lock .lock-card div:nth-child(2) { animation-delay: .5s; } #lock .lock-card div:nth-child(3) { animation-delay: 1s; }
+  #lock .lock-pick { color: #2ee6d2; padding-top: 6px; }
+  @keyframes lockcard { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+  #lock.airdrop .lock-caret { display: none; }
+  .own-ta, .own-in { background: transparent; color: #fff; border: 0; border-radius: 10px; box-shadow: inset 0 0 0 .5px rgba(255,255,255,.35);
+                     font: 300 13.5px/1.5 "Helvetica Neue", Helvetica, Arial, sans-serif; padding: 8px 10px; width: 100%; max-width: 330px; resize: vertical; outline: none; }
+  .own-in { font-size: 16px; }
+  .own-st { display: block; color: rgba(255,255,255,.45); }
 </style>
 </head>
 <body>
@@ -664,9 +692,9 @@ async function loadStored() {
   } catch (err) { return []; }
 }
 
-picker.addEventListener('change', async () => {
-  const files = [...picker.files];
-  picker.value = '';
+picker.addEventListener('change', () => { const files = [...picker.files]; picker.value = ''; importFiles(files); });
+function importFiles(files) {
+  if (!files.length) return;
   const fresh = [];
   let added = false;
   for (const f of files) {
@@ -684,7 +712,8 @@ picker.addEventListener('change', async () => {
   if (fresh.length) saveFiles(fresh);
   importsChanged();
   scanAll();
-});
+  if (typeof lock !== 'undefined' && lock.on && !lock.preview) lockHide();
+}
 
 /* Check whether a video next to this page is reachable */
 function probe(src) {
@@ -2201,7 +2230,7 @@ function resetAll() {
 /* ================= self-update ================= */
 // Bump BUILD whenever the page changes. On launch / when the app comes back to the
 // foreground it checks the live copy (skipping every cache) and reloads if it's newer.
-const BUILD = '2026-12-01-230252';
+const BUILD = '2026-12-10-165925';
 async function checkForUpdate() {
   try {
     if (!/^https?:/.test(location.protocol)) return;
@@ -2242,6 +2271,9 @@ addEventListener('pageshow', e => { if (e.persisted) checkForUpdate(); });
   items = itemsFromDb();
   applyLook();
   render();
+  lockMenuFor();
+  lockCheck(true);
+  loadConfig().then(() => { lockMenuFor(); if (!lock.on) lockCheck(false); });
   setTimeout(scanAll, 2500);
 })();
 render();
@@ -2256,6 +2288,8 @@ const ICONS = {
   rename: '<text x="12" y="17" text-anchor="middle" class="tx">Aa</text>',
   planet: '<ellipse cx="12" cy="12" rx="10.3" ry="3.3" transform="rotate(-20 12 12)"/><circle cx="12" cy="12" r="5.4" fill="#1e1e22"/><path d="M1.7 12a10.3 3.3 0 0 0 20.6 0" transform="rotate(-20 12 12)"/>',
   camera: '<path d="M3 8.2a1.8 1.8 0 0 1 1.8-1.8h2.3L8.6 4.5h6.8l1.5 1.9h2.3A1.8 1.8 0 0 1 21 8.2v9.3a1.8 1.8 0 0 1-1.8 1.8H4.8A1.8 1.8 0 0 1 3 17.5z"/><circle cx="12" cy="12.6" r="3.6"/>',
+  browse: '<circle cx="10.5" cy="10.5" r="6"/><path d="m15 15 5.5 5.5"/>',
+  airdrop:'<circle cx="12" cy="15.5" r="1.3"/><path d="M8.7 13a4.6 4.6 0 0 1 6.6 0"/><path d="M6 10.3a8.4 8.4 0 0 1 12 0"/><path d="M3.3 7.6a12.2 12.2 0 0 1 17.4 0"/>',
   gauge:  '<path d="M3.6 16.5a8.6 8.6 0 1 1 16.8 0"/><path d="M12 15.5 16.2 10"/><circle cx="12" cy="15.8" r="1.1"/>',
   files:  '<path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/><path d="M3.5 10.5h17"/>'
 };
@@ -2364,10 +2398,22 @@ function openRadial(menu, x, y, pid, opts) {
           hov: null, dragging: true, fx: x, fy: y, closing: false, raf: 0, onClose: opts.onClose };
   radTargets();
   radLoop();
+  if (opts.z) lay.style.zIndex = opts.z;
+  if (opts.tap) { rad.dragging = false; rad.tap = true; }
   lay.addEventListener('pointerdown', e => {
     e.stopPropagation(); e.preventDefault();
+    if (rad && rad.lay === lay && rad.tap) {
+      // tap menu: press a bubble to choose it (on the click that follows), anywhere else closes
+      const hit = rad.bubs.find(b => Math.hypot(e.clientX - b.px, e.clientY - b.py) < b.r + 10);
+      if (hit) { rad.hov = hit; rad.tapHit = hit; radTargets(); } else closeRadial();
+      return;
+    }
     // a new touch while the menu's own finger is gone = the menu was left behind; close it
     if (rad && rad.lay === lay && (e.pointerId !== rad.pid || !rad.dragging)) closeRadial();
+  });
+  lay.addEventListener('click', e => {
+    // run straight from the tap itself, so the iPad lets the file picker open
+    if (rad && rad.lay === lay && rad.tap && rad.tapHit) { const k = rad.tapHit.k, run = rad.run; closeRadial(); run(k); }
   });
   lay.addEventListener('click', e => e.stopPropagation());
   // a title isn't a captured window, so follow the finger at the page level
@@ -2983,7 +3029,7 @@ const LOOKS = {
   dream: 'blur(.6px) saturate(1.3) brightness(1.1)', invert: 'invert(1) hue-rotate(180deg)'
 };
 const RATIOS = [['off', 0], ['1:1', 1], ['4:5', .8], ['3:4', .75], ['9:16', 9 / 16], ['16:9', 16 / 9]];
-const uni = () => Object.assign({}, UNI_DEF, curDb().uni || {});
+const uni = () => Object.assign({}, UNI_DEF, (typeof CONFIG !== 'undefined' && CONFIG.app) || {}, curDb().uni || {});
 
 function lookFilter(u) {
   const parts = [LOOKS[u.look] || ''];
@@ -3276,6 +3322,12 @@ function openUniversal() {
   mDbs.addEventListener('click', () => { ok.click(); setTimeout(toggleDbPanel, 260); });
   more.append(mAdd, mVids, mDbs);
   list.append(more);
+  if (isOwner()) {
+    const own = document.createElement('div'); own.className = 'uni-more';
+    const o = document.createElement('span'); o.textContent = 'owner settings'; o.style.color = '#ff6fb5';
+    o.addEventListener('click', () => { ok.click(); setTimeout(openOwner, 260); });
+    own.append(o); list.append(own);
+  }
 
   const close = () => {
     edOpen = false; ed.classList.remove('on');
@@ -3312,6 +3364,8 @@ async function deleteStored(name) {
   for (const o of [...wins]) if (o.it.name === name) closeWin(o);
   imports.delete(name);
   items = itemsFromDb(); render();
+  // nothing left on this iPad: back to the start screen (once the manager closes)
+  if (!blobs.size && !localSrc.size) setTimeout(() => { if (!edOpen) lockCheck(false); else { const w = setInterval(() => { if (!edOpen) { clearInterval(w); lockCheck(false); } }, 400); } }, 300);
 }
 
 function openVideos() {
@@ -3925,7 +3979,7 @@ function tvFrame(now) {
     document.documentElement.classList.toggle('tvon', !!on);
     document.documentElement.classList.toggle('tvlift', !!(on && editing));
     // every display frame; but under a full-screen panel the last frame just stays (no work)
-    const frozen = !!document.querySelector('.ed');
+    const frozen = !!document.querySelector('.ed, #lock.on');
     if (on) { tv.cv.classList.add('on'); if (!frozen) tvFrame(now); }
     else if (tv.cv) tv.cv.classList.remove('on');
   } catch (err) {}
@@ -3945,7 +3999,7 @@ function tvRedirect(e) {
   if (e.type === 'pointerdown' && e.isTrusted) tvRawDown.set(e.pointerId, [e.clientX, e.clientY]);
   if (!e.isTrusted || !tv.cv || !tv.cv.classList.contains('on') || tv.k < .001) return;
   if (rad && e.type !== 'click') return;
-  if (e.target && e.target.closest && e.target.closest('.ed, .rlay, .rdim, .dbp, .kb, .xkb, .bar, .toast, #crt')) return;
+  if (e.target && e.target.closest && e.target.closest('.ed, .rlay, .rdim, .dbp, .kb, .xkb, .bar, .toast, #crt, #lock')) return;
   if (document.documentElement.classList.contains('tvlift') && e.target.closest && e.target.closest('#list')) return;
   if (focus && e.target.closest && e.target.closest('.win') === focus.o.el) return;
   const [nx, ny] = tvUnbend(e.clientX, e.clientY);
@@ -3973,6 +4027,255 @@ function tvRedirect(e) {
   }
 }
 for (const t of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'click', 'contextmenu']) addEventListener(t, tvRedirect, true);
+
+
+/* ================= published config (owner settings for everyone) =================
+   config.json in the repo is read by every visitor's app. The owner edits it from the owner panel and
+   publishes it with a GitHub token that lives only on the owner's iPad. */
+const CONFIG_DEF = {
+  lock: { mode: 'empty', phrases: ['upload a video to continue', 'a video unlocks it', 'bring something to watch'],
+          size: 13, pace: 100, line: true, airdrop: true },
+  app: {}
+};
+let CONFIG = JSON.parse(JSON.stringify(CONFIG_DEF));
+const CFG_CACHE = 'phantas-config', OWNER_KEY = 'phantas-owner', TOKEN_KEY = 'phantas-owner-token';
+const REPO = 'mirandacosgrove3/phantas-magorias';
+const mergeCfg = c => ({ lock: Object.assign({}, CONFIG_DEF.lock, (c && c.lock) || {}), app: Object.assign({}, (c && c.app) || {}), at: c && c.at });
+try { const c = JSON.parse(localStorage.getItem(CFG_CACHE) || 'null'); if (c) CONFIG = mergeCfg(c); } catch (err) {}
+const isOwner = () => { try { return localStorage.getItem(OWNER_KEY) === '1'; } catch (err) { return false; } };
+async function loadConfig() {
+  try {
+    const r = await fetch('config.json?t=' + Date.now(), { cache: 'no-store' });
+    if (r.ok) {
+      const c = await r.json();
+      // the owner's own unpublished edits win on the owner's iPad
+      if (!(isOwner() && localStorage.getItem(CFG_CACHE + '-draft'))) {
+        CONFIG = mergeCfg(c);
+        try { localStorage.setItem(CFG_CACHE, JSON.stringify(CONFIG)); } catch (err) {}
+      }
+    }
+  } catch (err) {}
+  if (typeof applyLook === 'function') { applyLook(); for (const o of wins) refreshWin(o, false); }
+  lockApplyStyle();
+}
+function saveDraft() { try { localStorage.setItem(CFG_CACHE, JSON.stringify(CONFIG)); localStorage.setItem(CFG_CACHE + '-draft', '1'); } catch (err) {} }
+
+/* ================= lock / start screen ================= */
+const lock = { el: null, on: false, preview: false, token: 0, mid: null, txt: null, line: null, card: null, corners: [], cornerT: 0 };
+const RAINBOW = 'linear-gradient(90deg,' + Array.from({ length: 13 }, (_, i) => `hsl(${(i * 30) % 360} 100% 65%)`).join(',') + ')';
+function lockBuild() {
+  if (lock.el) return;
+  const el = lock.el = document.createElement('div'); el.id = 'lock';
+  el.innerHTML = `<div class="lock-visual"></div>
+    <div class="lock-mid"><div class="lock-row"><span class="lock-txt"></span><i class="lock-caret"></i></div><div class="lock-line"></div><div class="lock-card"></div></div>`;
+  document.body.append(el);
+  lock.mid = el.querySelector('.lock-mid'); lock.txt = el.querySelector('.lock-txt');
+  lock.line = el.querySelector('.lock-line'); lock.card = el.querySelector('.lock-card');
+  lock.line.style.backgroundImage = RAINBOW;
+  el.addEventListener('pointerdown', lockPointer, true);
+  el.addEventListener('click', lockClick);
+  for (const t of ['touchmove', 'contextmenu']) el.addEventListener(t, e => e.preventDefault(), { passive: false });
+  lockApplyStyle();
+}
+function lockApplyStyle() { if (lock.el) lock.el.style.setProperty('--ls', (CONFIG.lock.size || 13) + 'px'); }
+const lockWait = (ms, tk) => new Promise(r => setTimeout(() => r(tk === lock.token), ms));
+
+// the phrases type in, flicker into place, hold, reverse-type, and collapse into a small rainbow line
+async function lockLoop() {
+  const tk = ++lock.token;
+  const GL = 'abcdefghijklmnopqrstuvwxyz0123456789·/\\_';
+  let i = 0;
+  while (tk === lock.token) {
+    const list = (CONFIG.lock.phrases || []).filter(Boolean);
+    const p = list.length ? list[i++ % list.length] : 'upload a video to continue';
+    const pace = 100 / Math.max(30, CONFIG.lock.pace || 100);
+    lock.line.style.width = '0px';
+    for (let n = 1; n <= p.length; n++) {
+      const glitch = n < p.length && Math.random() < .35 ? GL[Math.random() * GL.length | 0] : '';
+      lock.txt.textContent = p.slice(0, n) + glitch;
+      if (!await lockWait(42 * pace, tk)) return;
+    }
+    lock.txt.textContent = p;
+    if (!await lockWait(2600 * pace, tk)) return;
+    for (let n = p.length; n >= 0; n--) { lock.txt.textContent = p.slice(0, n); if (!await lockWait(20 * pace, tk)) return; }
+    if (CONFIG.lock.line) {
+      lock.line.style.width = Math.min(64, p.length * 3) + 'px';
+      if (!await lockWait(900 * pace, tk)) return;
+      lock.line.style.width = '0px';
+    }
+    if (!await lockWait(450 * pace, tk)) return;
+  }
+}
+
+function lockShow(preview) {
+  lockBuild();
+  lock.preview = !!preview; lock.on = true;
+  lock.el.classList.remove('out', 'airdrop');
+  lock.card.innerHTML = '';
+  lock.el.classList.add('on');
+  void lock.el.offsetWidth; lock.el.classList.add('show');
+  lockLoop();
+}
+function lockHide(animate = true) {
+  if (!lock.on) return;
+  lock.on = false; lock.token++;
+  closeRadial(true);
+  if (!animate) { lock.el.classList.remove('on', 'show'); return; }
+  // unlock: the text gives way to one rainbow line that sweeps open across the screen
+  lock.el.classList.add('out');
+  lock.txt.textContent = '';
+  lock.line.style.width = '120vw';
+  setTimeout(() => lock.el.classList.remove('show'), 650);
+  setTimeout(() => lock.el.classList.remove('on', 'out'), 1300);
+}
+// should this visitor see the lock right now?
+function lockCheck(startup) {
+  if (isOwner()) return;
+  const m = CONFIG.lock.mode;
+  const hasVideos = blobs.size || localSrc.size || items.length;
+  if (m === 'off') return;
+  if (m === 'always' && startup) return lockShow();
+  if (m === 'empty' && !hasVideos) return lockShow();
+}
+
+// secret way in: the four corners, clockwise from top-left, inside 6 seconds. Nothing visible happens.
+function lockPointer(e) {
+  const W = innerWidth, H = innerHeight, R = Math.min(130, Math.min(W, H) * .16);
+  const pts = [[0, 0], [W, 0], [W, H], [0, H]];
+  const c = pts.findIndex(([x, y]) => Math.hypot(e.clientX - x, e.clientY - y) < R);
+  const now = performance.now();
+  if (c >= 0) {
+    e.stopPropagation(); e.preventDefault();
+    lock.cornerHit = true;
+    if (now - lock.cornerT > 6000) lock.corners = [];
+    if (!lock.corners.length) lock.cornerT = now;
+    if (c === lock.corners.length) lock.corners.push(c); else lock.corners = c === 0 ? [0] : [];
+    if (lock.corners.length === 4) {
+      lock.corners = [];
+      if (lock.preview) { lockHide(); return; }
+      try { localStorage.setItem(OWNER_KEY, '1'); } catch (err) {}
+      lockHide();
+    }
+    return;
+  }
+  lock.cornerHit = false;
+  lock.corners = [];
+}
+function lockClick(e) {
+  if (lock.cornerHit) { lock.cornerHit = false; return; }
+  if (!lock.on || rad) return;
+  if (lock.el.classList.contains('airdrop')) {
+    // the airdrop guide: tap the "pick it" line to open the picker, anywhere else to go back
+    if (e.target.closest('.lock-pick')) picker.click();
+    else lockAirdrop(false);
+    return;
+  }
+  const r = lock.mid.getBoundingClientRect();
+  openRadial(LOCK_MENU, r.left + r.width / 2, r.top + r.height / 2, -1, {
+    tap: true, z: 270000,
+    run: k => { if (k === 'browse') picker.click(); else if (k === 'airdrop') lockAirdrop(true); }
+  });
+}
+function lockAirdrop(on) {
+  lock.el.classList.toggle('airdrop', on);
+  if (on) {
+    lock.token++;
+    lock.txt.textContent = ''; lock.line.style.width = '0px';
+    lock.card.innerHTML = `<div>send it with airdrop from your phone</div><div>it lands in photos, or files › downloads</div><div class="lock-pick">then tap here to pick it</div>`;
+  } else { lock.card.innerHTML = ''; lockLoop(); }
+}
+const LOCK_MENU = { turn: 'flip', rest: 60, core: 30, items: [{ k: 'browse', a: -128 }, { k: 'airdrop', a: -52 }], subs: [] };
+function lockMenuFor() { LOCK_MENU.items = CONFIG.lock.airdrop ? [{ k: 'browse', a: -128 }, { k: 'airdrop', a: -52 }] : [{ k: 'browse', a: -90 }]; }
+
+// drag a video in from Files / Photos (Split View), on the lock or anywhere in the app
+addEventListener('dragover', e => { if (e.dataTransfer && [...e.dataTransfer.types].includes('Files')) { e.preventDefault(); if (lock.on) lock.el.classList.add('drop'); } });
+addEventListener('dragleave', e => { if (lock.on && !e.relatedTarget) lock.el.classList.remove('drop'); });
+addEventListener('drop', e => {
+  if (!e.dataTransfer || !e.dataTransfer.files.length) return;
+  e.preventDefault();
+  if (lock.on) lock.el.classList.remove('drop');
+  const vids = [...e.dataTransfer.files].filter(f => /^video\//.test(f.type) || /\.(mp4|mov|m4v|webm)$/i.test(f.name));
+  if (vids.length) importFiles(vids);
+});
+
+/* ================= owner panel ================= */
+function openOwner() {
+  closeRadial(true); dropFocus();
+  edOpen = true;
+  const L = CONFIG.lock;
+  const ed = document.createElement('div'); ed.className = 'ed uni vm own';
+  const head = document.createElement('div'); head.className = 'vm-head';
+  head.innerHTML = `<div class="uni-ttl"><b>owner</b> · settings for everyone</div><div class="vm-store">changes show on this iPad right away; publish sends them to every visitor</div>`;
+  const list = document.createElement('div'); list.className = 'uni-list';
+  const foot = document.createElement('div'); foot.className = 'ed-foot';
+  const done = document.createElement('span'); done.className = 'ok'; done.textContent = 'done';
+  foot.append(done); ed.append(head, list, foot);
+  document.body.append(ed); void ed.offsetWidth; ed.classList.add('on');
+  ['pointerdown', 'click'].forEach(t => ed.addEventListener(t, e => e.stopPropagation()));
+  const changed = () => { saveDraft(); lockApplyStyle(); lockMenuFor(); };
+  const sec = t => { const h = document.createElement('div'); h.className = 'uni-sec'; h.textContent = t; list.append(h); };
+  const row = (label, ctl, note) => { const r = document.createElement('div'); r.className = 'uni-row'; const l = document.createElement('div'); l.className = 'uni-lab'; l.textContent = label; if (note) { const n = document.createElement('small'); n.textContent = note; l.append(n); } r.append(l, ctl); list.append(r); return r; };
+  const chips = (obj, key, opts) => { const w = document.createElement('div'); w.className = 'uni-chips'; const els = opts.map(([lab, val]) => { const s = document.createElement('span'); s.textContent = lab; s.classList.toggle('sel', obj[key] === val); s.addEventListener('click', () => { obj[key] = val; els.forEach(x => x.classList.toggle('sel', x === s)); changed(); }); w.append(s); return s; }); return w; };
+  const toggle = (obj, key) => { const t = document.createElement('div'); t.className = 'uni-tog' + (obj[key] ? ' on' : ''); t.addEventListener('click', () => { obj[key] = !obj[key]; t.classList.toggle('on', obj[key]); changed(); }); return t; };
+  const slider = (obj, key, min, max, unit) => { const w = document.createElement('div'); w.className = 'uni-sl'; const i = document.createElement('input'); i.type = 'range'; i.min = min; i.max = max; i.value = obj[key]; const v = document.createElement('span'); const show = () => v.textContent = obj[key] + unit; i.addEventListener('input', () => { obj[key] = +i.value; show(); changed(); }); show(); w.append(i, v); return w; };
+  const btn = (text, fn) => { const b = document.createElement('div'); b.className = 'uni-btn'; b.textContent = text; b.addEventListener('click', () => fn(b)); return b; };
+
+  sec('lock screen');
+  row('shows', chips(L, 'mode', [['until their first video', 'empty'], ['every visit', 'always'], ['never', 'off']]));
+  const ta = document.createElement('textarea'); ta.className = 'own-ta'; ta.value = (L.phrases || []).join('\n'); ta.rows = 4;
+  ta.addEventListener('input', () => { L.phrases = ta.value.split('\n').map(s => s.trim()).filter(Boolean); changed(); });
+  row('phrases', ta, 'one per line, they take turns');
+  row('text size', slider(L, 'size', 9, 28, 'px'));
+  row('pace', slider(L, 'pace', 40, 220, '%'), 'how fast the phrases type and change');
+  row('rainbow line', toggle(L, 'line'), 'the little line between phrases');
+  row('airdrop bubble', toggle(L, 'airdrop'), 'shows the airdrop guide next to browse');
+  row('preview', btn('show the lock screen', () => { lockShow(true); }), 'leave it with the four corners, clockwise from top-left');
+
+  sec("everyone's app");
+  const summary = document.createElement('small');
+  const desc = () => { const k = Object.keys(CONFIG.app); summary.textContent = k.length ? k.map(x => `${x} ${CONFIG.app[x]}`).join(' · ') : 'nothing set: visitors start with the plain app'; };
+  desc();
+  const lookRow = row('starting look', btn('use my current look', b => {
+    const mine = Object.assign({}, curDb().uni || {}); CONFIG.app = mine; changed(); desc();
+    b.textContent = 'copied'; setTimeout(() => b.textContent = 'use my current look', 1200);
+  }), 'what visitors see until they change it themselves (crt, filter, corners, cuts…)');
+  lookRow.querySelector('.uni-lab').append(summary);
+  row('', btn('clear it', () => { CONFIG.app = {}; changed(); desc(); }));
+
+  sec('publish');
+  const tk = document.createElement('input'); tk.type = 'password'; tk.className = 'own-in'; tk.placeholder = 'github token';
+  try { tk.value = localStorage.getItem(TOKEN_KEY) || ''; } catch (err) {}
+  tk.addEventListener('change', () => { try { localStorage.setItem(TOKEN_KEY, tk.value.trim()); } catch (err) {} });
+  row('token', tk, 'fine-grained token for this repo only, with contents: read & write. kept on this iPad only');
+  const st = document.createElement('small'); st.className = 'own-st';
+  st.textContent = CONFIG.at ? 'last published ' + new Date(CONFIG.at).toLocaleString() : 'not published yet';
+  const pub = btn('publish to everyone', async b => {
+    const token = tk.value.trim(); if (!token) { st.textContent = 'add a token first'; return; }
+    try { localStorage.setItem(TOKEN_KEY, token); } catch (err) {}
+    b.textContent = 'publishing…';
+    try {
+      const url = `https://api.github.com/repos/${REPO}/contents/config.json`;
+      const hdr = { Authorization: 'Bearer ' + token, Accept: 'application/vnd.github+json' };
+      const cur = await fetch(url, { headers: hdr });
+      const sha = cur.ok ? (await cur.json()).sha : undefined;
+      const out = { lock: CONFIG.lock, app: CONFIG.app, at: Date.now() };
+      const body = { message: 'Owner settings', content: btoa(unescape(encodeURIComponent(JSON.stringify(out, null, 2)))) };
+      if (sha) body.sha = sha;
+      const r = await fetch(url, { method: 'PUT', headers: hdr, body: JSON.stringify(body) });
+      if (!r.ok) throw new Error(r.status === 401 || r.status === 403 ? 'the token was refused' : 'github said ' + r.status);
+      CONFIG.at = out.at; saveDraft();
+      try { localStorage.removeItem(CFG_CACHE + '-draft'); } catch (err) {}
+      st.textContent = 'published · live for everyone in about a minute';
+    } catch (err) { st.textContent = "couldn't publish: " + (err.message || err); }
+    b.textContent = 'publish to everyone';
+  });
+  const pr = row('', pub); pr.querySelector('.uni-lab').append(st);
+  sec('this ipad');
+  row('owner mode', btn('leave owner mode', () => { try { localStorage.removeItem(OWNER_KEY); } catch (err) {} close(); }), 'this iPad stops skipping the lock and hides this panel');
+
+  const close = () => { edOpen = false; ed.classList.remove('on'); setTimeout(() => ed.remove(), 240); };
+  done.addEventListener('click', close);
+}
 
 const fmtT = t => { t = Math.max(0, t); const m = Math.floor(t / 60), s = t - m * 60; return m + ':' + (s < 10 ? '0' : '') + s.toFixed(1); };
 
