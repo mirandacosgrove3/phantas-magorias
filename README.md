@@ -62,7 +62,7 @@ Saturn → length → "cut on upload" (a slider, off up to 2:00) sets where the 
 
 ## Bursts (photos → stop motion)
 
-Tapping to add (lock screen, empty list, long-press, the add buttons) shows two choices by your finger: **video** or **burst**. A burst takes up to 15 photos at a time and opens a preview: drag thumbnails to reorder, × to remove, + to add more; the speed slider goes from 25 fps down to 1.5 s a photo; transitions are cut / fade / flash / slide / zoom, plus bounce (plays back and forth); the frame can fit the first photo or be 1:1 / 4:5 / 9:16 / 16:9. "add" makes it into a real H.264 .mp4 on the iPad (WebCodecs, needs iPadOS 16.4+), at most 1280 px on the long side, repeated to at least ~2 s, and it's stored like any other video (titled "burst · N photos").
+Tapping to add (lock screen, empty list, long-press, the add buttons) opens two gooey bubbles by your finger (the same bubble style as the hold menus): **video** or **burst**. A burst takes up to 15 photos at a time and opens a preview: drag thumbnails to reorder, × to remove, + to add more; the speed slider goes from 25 fps down to 1.5 s a photo; transitions are cut / fade / flash / slide / zoom, plus bounce (plays back and forth); the frame can fit the first photo or be 1:1 / 4:5 / 9:16 / 16:9. "add" makes it into a real H.264 .mp4 on the iPad (WebCodecs, needs iPadOS 16.4+), at most 1280 px on the long side, repeated to at least ~2 s, and it's stored like any other video (titled "burst · N photos").
 
 ## Upload status
 
